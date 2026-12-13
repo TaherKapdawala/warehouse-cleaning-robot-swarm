@@ -231,13 +231,14 @@ for i in range(220):
         continue
     prim = UsdGeom.Sphere.Define(stage, f"/World/Dirt/DirtSpot_{len(dirt):03d}")
     radius_attr = prim.GetRadiusAttr()
-    radius_attr.Set(random.uniform(.06, .13))
+    initial_radius = random.uniform(.06, .13)
+    radius_attr.Set(initial_radius)
     prim.GetDisplayColorAttr().Set([Gf.Vec3f(.53, .34, .16)])
     prim.AddTranslateOp().Set(Gf.Vec3d(x, y, .025))
     # Clean tiles are cool gray; dirt targets have high red and low blue/brown color.
     rgb = np.array([.53, .34, .16], dtype=np.float32)
     feature = np.array([rgb[0] - rgb[1], rgb[1] - rgb[2], rgb.mean(), 1.0], dtype=np.float32)
-    dirt.append({"prim": prim, "radius_attr": radius_attr, "x": x, "y": y, "done": False, "features": feature, "marker": None, "detected": False})
+    dirt.append({"prim": prim, "radius_attr": radius_attr, "initial_radius": initial_radius, "x": x, "y": y, "done": False, "features": feature, "marker": None, "detected": False})
 
 def lightweight_dirt_model(rgb):
     """Tiny linear RGB classifier (4 multiplies) suitable for embedded edge inference."""
@@ -288,9 +289,10 @@ steps = 0
 replay_frame = 0
 for fleet_robot in robots:
     fleet_robot["translate_attr"] = fleet_robot["prim"].GetPrim().GetAttribute("xformOp:translate")
-    fleet_robot["translate_attr"].Set(Gf.Vec3d(*fleet_robot["pos"], .03), Usd.TimeCode(0))
+    fleet_robot["initial_translate"] = Gf.Vec3d(*fleet_robot["pos"], .03)
+    fleet_robot["translate_attr"].Set(fleet_robot["initial_translate"], Usd.TimeCode(0))
 for spill in dirt:
-    spill["radius_attr"].Set(spill["radius_attr"].Get(), Usd.TimeCode(0))
+    spill["radius_attr"].Set(spill["initial_radius"], Usd.TimeCode(0))
 mission_complete = False
 while simulation_app.is_running():
     world.step(render=not args.headless)
@@ -325,6 +327,7 @@ while simulation_app.is_running():
         fleet_robot["travel"] += math.dist(fleet_robot["pos"], fleet_robot["last"])
         fleet_robot["last"] = tuple(fleet_robot["pos"])
         fleet_robot["translate_attr"].Set(Gf.Vec3d(*fleet_robot["pos"], .03), Usd.TimeCode(replay_frame + 1))
+        fleet_robot["translate_attr"].Set(Gf.Vec3d(*fleet_robot["pos"], .03))
         # Detect spills using the tiny color-feature model and clean owned targets.
         for spill in dirt:
             if spill["done"] or spill["owner"] != rid:
@@ -336,13 +339,14 @@ while simulation_app.is_running():
                 if is_dirt:
                     spill["detected"] = True
                     ring = UsdGeom.Cylinder.Define(stage, f"/World/Detections/Detection_{spill['prim'].GetPrim().GetName()}")
-                    ring.GetRadiusAttr().Set(.24); ring.GetHeightAttr().Set(.012)
+                    ring.GetRadiusAttr().Set(.24); ring.GetRadiusAttr().Set(0.0, Usd.TimeCode(0)); ring.GetHeightAttr().Set(.012)
                     ring.GetRadiusAttr().Set(.24, Usd.TimeCode(replay_frame + 1))
                     ring.GetDisplayColorAttr().Set([Gf.Vec3f(1.0, .05, .03)])
                     ring.AddTranslateOp().Set(Gf.Vec3d(spill["x"], spill["y"], .055))
                     spill["marker"] = ring
             if separation < CLEAN_RADIUS and spill["detected"]:
                 spill["prim"].GetRadiusAttr().Set(.001)
+                spill["radius_attr"].Set(.001)
                 spill["radius_attr"].Set(.001, Usd.TimeCode(replay_frame + 1))
                 if spill["marker"]:
                     spill["marker"].GetRadiusAttr().Set(.001)
