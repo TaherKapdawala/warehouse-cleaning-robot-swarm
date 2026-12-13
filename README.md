@@ -1,6 +1,43 @@
 # Warehouse Cleaning Robot Swarm — Isaac Sim
 
-A lightweight Isaac Sim 6.2 prototype for a four-robot scrubber fleet in a 36 m × 24 m warehouse. The scene has orange pallet racking, cartons, concrete floor joints, yellow aisle markings, overhead lighting, a depot, and an elevated warehouse view. Each robot also has a forward RGB camera prim; choose `--view-camera robot0` to look through the first robot's camera.
+A lightweight Isaac Sim 6.2 project with two scripted demonstrations: a four-robot warehouse coverage run and a multi-robot mall spill response scene. The mall run below is the newer visual demo.
+
+## Mall spill detection and cleaning demo
+
+Creates a 48 m × 22 m open-ceiling mall concourse with tiled flooring, storefronts, lights, columns, seating, planters, a cafe area, four scrubber robots, 20 low-poly moving shopper stand-ins, four spills, one overview camera, and four CCTV cameras.
+
+Run it interactively:
+
+```bash
+OMNI_KIT_ACCEPT_EULA=YES .venv/bin/python scripts/mall_cleaning_demo.py --duration 60
+```
+
+The stage is generated at `assets/mall_cleaning.usd` and opens in Isaac Sim. Use the timeline to review the 60-second run. To build the stage without opening the interactive viewer:
+
+```bash
+OMNI_KIT_ACCEPT_EULA=YES .venv/bin/python scripts/mall_cleaning_demo.py --headless --duration 60
+```
+
+Render the 60-second overview and 2×2 CCTV dashboard videos (960×540, 12 fps):
+
+```bash
+OMNI_KIT_ACCEPT_EULA=YES .venv/bin/python scripts/render_mall_videos.py --duration 60
+```
+
+The videos are written to `../../outputs/mall_swarm_overview.mp4` and `../../outputs/mall_cctv_dashboard.mp4` relative to the project workspace. `--duration` accepts 3–120 seconds and `--fps` adjusts the capture rate. Capturing the default duration takes about two minutes on the tested RTX 4060 Laptop GPU, followed by video encoding.
+
+### Mall demo behavior and limits
+
+- A centralized greedy allocator assigns each spill to an idle robot above a 25% battery reserve. It minimizes Euclidean travel distance with a small battery penalty and estimates energy use from distance plus a fixed cleaning cost.
+- Robots follow scripted, time-coded kinematic waypoints. They do not use ROS, physics-based drive control, collision avoidance, or autonomous path planning.
+- Red rings show **simulated ground-truth spill detections**. No image-based or learned dirt detector runs in this demo; the camera feeds visualize the scripted events.
+- Pedestrians are lightweight procedural human stand-ins following repeating walking paths, not animated motion-capture characters.
+
+The mall cameras render from an open-ceiling layout so the scene remains visible from the overview and CCTV views.
+
+## Warehouse coverage demo
+
+The warehouse workflow below remains available as a separate demonstration: a 36 m × 24 m warehouse with orange pallet racking, cartons, floor joints, yellow aisle markings, a depot, and a scrubber RGB camera.
 
 ## Run
 
