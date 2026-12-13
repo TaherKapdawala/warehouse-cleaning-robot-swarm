@@ -4,7 +4,7 @@ A lightweight Isaac Sim 6.2 project with two scripted demonstrations: a four-rob
 
 ## Mall spill detection and cleaning demo
 
-Creates a 48 m × 22 m open-ceiling mall concourse with tiled flooring, storefronts, lights, columns, seating, planters, a cafe area, four scrubber robots, 12 low-poly shopper stand-ins, four spills, one overview camera, and four CCTV cameras.
+Creates a 48 m × 22 m open-ceiling mall concourse with polished stone tile, layered storefronts, glass fascias, lighting, columns, benches, planters, cafe seating, three scrubber robots, 12 procedural shoppers, three spill events, a cinematic master camera, and exactly two CCTV cameras.
 
 Run it interactively:
 
@@ -18,7 +18,7 @@ The stage is generated at `assets/mall_cleaning.usd` and opens in Isaac Sim. Use
 OMNI_KIT_ACCEPT_EULA=YES .venv/bin/python scripts/mall_cleaning_demo.py --headless --duration 60
 ```
 
-Render the 60-second overview and 2×2 CCTV dashboard videos (960×540, 12 fps):
+Render the 60-second master replay with the two-camera CCTV popup sequence, plus a two-feed monitor cut (960×540, 12 fps):
 
 ```bash
 OMNI_KIT_ACCEPT_EULA=YES .venv/bin/python scripts/render_mall_videos.py --duration 60
@@ -28,12 +28,13 @@ The videos are written to `../../outputs/mall_swarm_overview.mp4` and `../../out
 
 ### Mall demo behavior and limits
 
-- A centralized allocator finds the shortest one-to-one robot/spill assignment across the fleet.
-- Robots use a time-expanded A* planner on a 0.5 m grid. Fixture footprints are inflated by the robot radius, the planner checks predicted shopper and peer-robot positions, and a wait action lets a robot yield when a route is occupied. Robot motion is kinematic and time-coded, not physics-based.
-- Red rings show **simulated ground-truth spill detections**. No image-based or learned dirt detector runs in this demo; the camera feeds visualize the scripted events.
-- Shoppers follow deterministic, smooth perimeter loops around the concourse. They are lightweight procedural stand-ins, not motion-capture characters.
+- The high-level allocator uses route feasibility, path length, battery estimate, and robot availability. Three authored spill corridors each have a fixed, reviewed robot route.
+- Robots follow smooth, densely sampled, preplanned waypoints. There is no low-level path planner or reactive obstacle avoidance; a startup clearance check checks every route sample against the columns, planters, cafe furniture, benches, bins, escalator, and mall bounds. Robot movement is kinematic, not physics-based.
+- Red rings show **simulated ground-truth spill detections**. No image-based or learned dirt detector runs in this demo. The two popup CCTV feeds are live renders from the USD cameras; the recorded CCTV popup uses the same rendered camera outputs.
+- Shoppers follow deterministic perimeter paths outside the robot-route bands, with varied walking speeds and short periodic pauses. They are lightweight procedural stand-ins, not motion-capture characters.
+- In the interactive run, the master mall camera remains the main viewport. The **MALL OPERATIONS** window includes an **OPEN TWO-CAMERA CCTV** button; its movable popup shows CAM 01 Main Corridor and CAM 02 Food Court as live Isaac Sim viewports. Close the popup title bar to dismiss it.
 
-The mall cameras render from an open-ceiling layout so the scene remains visible from the overview and CCTV views.
+The mall uses an open-ceiling layout, a low camera-side balustrade, warm lighting, and an eye-level perspective so the concourse reads as a space viewed from within the mall.
 
 ## Warehouse coverage demo
 
