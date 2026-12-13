@@ -17,6 +17,7 @@ parser.add_argument("--robots", type=int, default=4)
 parser.add_argument("--view-camera", choices=("warehouse", "robot0"), default="warehouse",
                     help="GUI viewport camera: warehouse overview or the first robot RGB camera")
 parser.add_argument("--max-steps", type=int, default=0, help="Stop after this many physics steps; 0 completes the mission")
+parser.add_argument("--replay", action="store_true", help="Open and play the last recorded mission replay")
 args, _ = parser.parse_known_args()
 args.robots = max(1, min(args.robots, 8))
 
@@ -31,9 +32,38 @@ simulation_app = SimulationApp({
 
 from isaacsim.core.api import World
 from isaacsim.core.api.objects import FixedCuboid
-from pxr import UsdGeom, UsdLux, Gf, Sdf, UsdShade
+from pxr import Usd, UsdGeom, UsdLux, Gf, Sdf, UsdShade
 from pathlib import Path
 import numpy as np
+
+project_dir = Path(__file__).resolve().parents[1]
+replay_output = project_dir / "assets" / "cleaning_replay.usd"
+
+if args.replay:
+    if not replay_output.exists():
+        raise SystemExit(f"No replay found at {replay_output}. Run a full mission first without --replay.")
+    import omni.usd
+    import omni.timeline
+    context = omni.usd.get_context()
+    context.open_stage(str(replay_output))
+    for _ in range(120):
+        simulation_app.update()
+    if not args.headless:
+        try:
+            from omni.kit.viewport.utility import get_active_viewport
+            get_active_viewport().camera_path = "/World/Cameras/WarehouseOverview"
+        except Exception as exc:
+            print(f"Could not set replay camera automatically: {exc}")
+    timeline = omni.timeline.get_timeline_interface()
+    timeline.set_start_time(0.0)
+    timeline.set_end_time(context.get_stage().GetEndTimeCode() / 30.0)
+    timeline.set_current_time(0.0)
+    timeline.play()
+    print(f"Playing replay: {replay_output}")
+    while simulation_app.is_running():
+        simulation_app.update()
+    simulation_app.close()
+    raise SystemExit(0)
 
 random.seed(args.seed)
 world = World(stage_units_in_meters=1.0, physics_dt=1 / 60, rendering_dt=1 / 30)
@@ -200,13 +230,14 @@ for i in range(220):
     if any(abs(x - ox) < sx / 2 + .3 and abs(y - oy) < sy / 2 + .3 for ox, oy, sx, sy, _ in obstacles):
         continue
     prim = UsdGeom.Sphere.Define(stage, f"/World/Dirt/DirtSpot_{len(dirt):03d}")
-    prim.GetRadiusAttr().Set(random.uniform(.06, .13))
+    radius_attr = prim.GetRadiusAttr()
+    radius_attr.Set(random.uniform(.06, .13))
     prim.GetDisplayColorAttr().Set([Gf.Vec3f(.53, .34, .16)])
     prim.AddTranslateOp().Set(Gf.Vec3d(x, y, .025))
     # Clean tiles are cool gray; dirt targets have high red and low blue/brown color.
     rgb = np.array([.53, .34, .16], dtype=np.float32)
     feature = np.array([rgb[0] - rgb[1], rgb[1] - rgb[2], rgb.mean(), 1.0], dtype=np.float32)
-    dirt.append({"prim": prim, "x": x, "y": y, "done": False, "features": feature, "marker": None, "detected": False})
+    dirt.append({"prim": prim, "radius_attr": radius_attr, "x": x, "y": y, "done": False, "features": feature, "marker": None, "detected": False})
 
 def lightweight_dirt_model(rgb):
     """Tiny linear RGB classifier (4 multiplies) suitable for embedded edge inference."""
@@ -239,6 +270,8 @@ world.reset()
 stage_output = Path(__file__).resolve().parents[1] / "assets" / "cleaning_facility.usd"
 stage_output.parent.mkdir(parents=True, exist_ok=True)
 stage.GetRootLayer().Export(str(stage_output))
+stage.SetTimeCodesPerSecond(30.0)
+stage.SetStartTimeCode(0.0)
 print(f"Saved facility scene: {stage_output}")
 print(f"Fleet launched: {args.robots} robots | {FACILITY_X:g} x {FACILITY_Y:g} m | {len(dirt)} dirt targets | {len(ys)} coverage lanes per tile")
 print("Dirt model: tiny 4-feature RGB linear classifier (~5 coefficients); fleet task board assigns each spill to one robot tile")
@@ -252,6 +285,12 @@ if not args.headless:
         print(f"Could not set viewport camera automatically: {exc}")
 
 steps = 0
+replay_frame = 0
+for fleet_robot in robots:
+    fleet_robot["translate_attr"] = fleet_robot["prim"].GetPrim().GetAttribute("xformOp:translate")
+    fleet_robot["translate_attr"].Set(Gf.Vec3d(*fleet_robot["pos"], .03), Usd.TimeCode(0))
+for spill in dirt:
+    spill["radius_attr"].Set(spill["radius_attr"].Get(), Usd.TimeCode(0))
 mission_complete = False
 while simulation_app.is_running():
     world.step(render=not args.headless)
@@ -285,7 +324,7 @@ while simulation_app.is_running():
         fleet_robot["pos"] = [x + dx / d * speed / 30, y + dy / d * speed / 30]
         fleet_robot["travel"] += math.dist(fleet_robot["pos"], fleet_robot["last"])
         fleet_robot["last"] = tuple(fleet_robot["pos"])
-        fleet_robot["prim"].GetPrim().GetAttribute("xformOp:translate").Set(Gf.Vec3d(*fleet_robot["pos"], .03))
+        fleet_robot["translate_attr"].Set(Gf.Vec3d(*fleet_robot["pos"], .03), Usd.TimeCode(replay_frame + 1))
         # Detect spills using the tiny color-feature model and clean owned targets.
         for spill in dirt:
             if spill["done"] or spill["owner"] != rid:
@@ -298,15 +337,21 @@ while simulation_app.is_running():
                     spill["detected"] = True
                     ring = UsdGeom.Cylinder.Define(stage, f"/World/Detections/Detection_{spill['prim'].GetPrim().GetName()}")
                     ring.GetRadiusAttr().Set(.24); ring.GetHeightAttr().Set(.012)
+                    ring.GetRadiusAttr().Set(.24, Usd.TimeCode(replay_frame + 1))
                     ring.GetDisplayColorAttr().Set([Gf.Vec3f(1.0, .05, .03)])
                     ring.AddTranslateOp().Set(Gf.Vec3d(spill["x"], spill["y"], .055))
                     spill["marker"] = ring
             if separation < CLEAN_RADIUS and spill["detected"]:
                 spill["prim"].GetRadiusAttr().Set(.001)
+                spill["radius_attr"].Set(.001, Usd.TimeCode(replay_frame + 1))
                 if spill["marker"]:
                     spill["marker"].GetRadiusAttr().Set(.001)
+                    spill["marker"].GetRadiusAttr().Set(.001, Usd.TimeCode(replay_frame + 1))
                 spill["done"] = True
                 fleet_robot["cleaned"] += 1
+    replay_frame += 1
+    for fleet_robot in robots:
+        fleet_robot["translate_attr"].Set(Gf.Vec3d(*fleet_robot["pos"], .03), Usd.TimeCode(replay_frame))
     if steps % 1200 == 0:
         removed = sum(r["cleaned"] for r in robots)
         detected = sum(s["detected"] for s in dirt)
@@ -317,6 +362,9 @@ while simulation_app.is_running():
         detected = sum(s["detected"] for s in dirt)
         print(f"Fleet mission complete: camera detected {detected}/{len(dirt)} spills; cleaned {cleaned}/{len(dirt)} | {args.robots} robots | {total_travel:.1f} m combined travel")
         mission_complete = True
+        stage.SetEndTimeCode(float(replay_frame))
+        stage.GetRootLayer().Export(str(replay_output))
+        print(f"Saved replay: {replay_output}")
         if args.headless:
             break
 
