@@ -59,7 +59,10 @@ fontpath='/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'
 font=ImageFont.truetype(fontpath,16); small=ImageFont.truetype(fontpath,11)
 def annotate(img,title,stamp):
  d=ImageDraw.Draw(img,'RGBA'); d.rectangle((0,0,img.width,40),fill=(8,14,20,220)); d.text((18,10),title,font=font,fill=(235,242,246,255)); d.text((img.width-185,12),f'● REC  {stamp:05.1f}s',font=small,fill=(255,70,58,255))
- d.rectangle((0,img.height-30,img.width,img.height),fill=(8,14,20,225)); d.text((14,img.height-25),'SIMULATED GROUND-TRUTH SPILL DETECTION  |  SCRIPTED WAYPOINT ROBOTS',font=small,fill=(255,220,125,255))
+ d.rectangle((0,img.height-30,img.width,img.height),fill=(8,14,20,225))
+ footer=('GROUND-TRUTH SPILLS  |  TIME-EXPANDED A*  |  COLLISION-AWARE ROUTING' if img.width>600
+         else 'A* ROUTING  |  ROBOT + SHOPPER AVOIDANCE')
+ d.text((14,img.height-25),footer,font=small,fill=(255,220,125,255))
 
 overview_out=OUT/'mall_swarm_overview.mp4'; cctv_out=OUT/'mall_cctv_dashboard.mp4'
 temp1=WORK/'overview_frames'; temp2=WORK/'cctv_frames'; temp1.mkdir(); temp2.mkdir()
@@ -68,7 +71,7 @@ for f in range(args.duration*args.fps):
  im=Image.open(WORK/f'Camera_00_{f:05d}.jpg').convert('RGB'); annotate(im,'MALL CLEANING SWARM  |  OVERVIEW',t); im.save(temp1/f'{f:05d}.jpg',quality=90)
  feeds=[]
  for i in range(1,5):
-  sub=Image.open(WORK/f'Camera_{i:02d}_{f:05d}.jpg').convert('RGB').resize((480,270)); annotate(sub,f'CCTV 0{i}  |  CONCOURSE ZONE {i}',t); feeds.append(sub)
+  sub=Image.open(WORK/f'Camera_{i:02d}_{f:05d}.jpg').convert('RGB').resize((480,270)); annotate(sub,f'CCTV ZONE 0{i}',t); feeds.append(sub)
  board=Image.new('RGB',(960,540),(4,8,12))
  for i,im in enumerate(feeds): board.paste(im,((i%2)*480,(i//2)*270))
  # overall status bar overlays the join without obscuring view headers

@@ -4,7 +4,7 @@ A lightweight Isaac Sim 6.2 project with two scripted demonstrations: a four-rob
 
 ## Mall spill detection and cleaning demo
 
-Creates a 48 m × 22 m open-ceiling mall concourse with tiled flooring, storefronts, lights, columns, seating, planters, a cafe area, four scrubber robots, 20 low-poly moving shopper stand-ins, four spills, one overview camera, and four CCTV cameras.
+Creates a 48 m × 22 m open-ceiling mall concourse with tiled flooring, storefronts, lights, columns, seating, planters, a cafe area, four scrubber robots, 12 low-poly shopper stand-ins, four spills, one overview camera, and four CCTV cameras.
 
 Run it interactively:
 
@@ -28,10 +28,10 @@ The videos are written to `../../outputs/mall_swarm_overview.mp4` and `../../out
 
 ### Mall demo behavior and limits
 
-- A centralized greedy allocator assigns each spill to an idle robot above a 25% battery reserve. It minimizes Euclidean travel distance with a small battery penalty and estimates energy use from distance plus a fixed cleaning cost.
-- Robots follow scripted, time-coded kinematic waypoints. They do not use ROS, physics-based drive control, collision avoidance, or autonomous path planning.
+- A centralized allocator finds the shortest one-to-one robot/spill assignment across the fleet.
+- Robots use a time-expanded A* planner on a 0.5 m grid. Fixture footprints are inflated by the robot radius, the planner checks predicted shopper and peer-robot positions, and a wait action lets a robot yield when a route is occupied. Robot motion is kinematic and time-coded, not physics-based.
 - Red rings show **simulated ground-truth spill detections**. No image-based or learned dirt detector runs in this demo; the camera feeds visualize the scripted events.
-- Pedestrians are lightweight procedural human stand-ins following repeating walking paths, not animated motion-capture characters.
+- Shoppers follow deterministic, smooth perimeter loops around the concourse. They are lightweight procedural stand-ins, not motion-capture characters.
 
 The mall cameras render from an open-ceiling layout so the scene remains visible from the overview and CCTV views.
 
