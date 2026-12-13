@@ -8,7 +8,13 @@ A lightweight Isaac Sim 6.2 prototype for a four-robot scrubber fleet in a 36 m 
 OMNI_KIT_ACCEPT_EULA=YES .venv/bin/python scripts/cleaning_robot.py --robots 4
 ```
 
-The GUI opens to the warehouse overview and stays open after the mission completes. Close the Isaac Sim window to exit. To view from the first robot camera:
+The GUI opens to the warehouse overview and stays open after the mission completes. Close the Isaac Sim window to exit. A completed mission is recorded to `assets/cleaning_replay.usd`. To watch that run in Isaac Sim, close the first window and start the replay viewer:
+
+```bash
+OMNI_KIT_ACCEPT_EULA=YES .venv/bin/python scripts/cleaning_robot.py --replay
+```
+
+To view from the first robot camera during a live run:
 
 ```bash
 OMNI_KIT_ACCEPT_EULA=YES .venv/bin/python scripts/cleaning_robot.py --robots 4 --view-camera robot0
@@ -20,7 +26,7 @@ Headless run:
 OMNI_KIT_ACCEPT_EULA=YES .venv/bin/python scripts/cleaning_robot.py --headless --robots 4
 ```
 
-`--robots` accepts 1–8 robots, `--seed` controls repeatable spill placement, and `--max-steps 300` performs a bounded startup run. The generated USD is saved at `assets/cleaning_facility.usd`.
+`--robots` accepts 1–8 robots, `--seed` controls repeatable spill placement, and `--max-steps 300` performs a bounded startup run. The generated USD scene is saved at `assets/cleaning_facility.usd`; completed runs are saved at `assets/cleaning_replay.usd` for timeline playback.
 
 ## What the swarm controller does
 
