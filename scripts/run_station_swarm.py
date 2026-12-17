@@ -186,9 +186,16 @@ with hud.frame:
             ui.Label("INJECT", style={"color": 0xFF9AA4AE})
             with ui.HStack(height=28, spacing=4):
                 def spill():
-                    _kind, x, y, sx, sy, *_ = random.choice([h for h in L.HOTSPOTS if h[0] in ("liquid", "food_spill")])
-                    m = sim.spawn_mess(random.choice(("liquid", "food_spill")), random.gauss(x, sx), random.gauss(y, sy))
-                    sim.log("INJECT", f"Coffee spilled at ({m.x:.0f}, {m.y:.0f}) - S{m.id}")
+                    # a walking passenger (preferably one already holding a coffee) drops their drink
+                    walkers = [p for p in sim.peds if p.dwell <= 0 and not p.gone]
+                    if not walkers:
+                        _kind, x, y, sx, sy, *_ = random.choice([h for h in L.HOTSPOTS if h[0] == "liquid"])
+                        sim.spawn_mess("liquid", random.gauss(x, sx), random.gauss(y, sy))
+                        return
+                    cups = [p for p in walkers if p.carry == "cup"]
+                    p = random.choice(cups or walkers)
+                    p.carry = "cup"
+                    sim.ped_spill(p, "liquid")
                 button("Spill coffee", spill)
                 button("Train arrives", lambda: sim.trigger_train())
                 button("Toggle rain", lambda: sim.set_rain(not sim.rain))

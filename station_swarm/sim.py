@@ -67,6 +67,10 @@ class Mess:
     escalated: bool = False
     stage_started: bool = False
     excluded: set = field(default_factory=set)
+    appear_t: float = 0.0       # when it becomes visible (a spilled drink lands a moment later)
+    heading: float = 0.0        # decal orientation (splash direction / walking direction / wall)
+    variant: int = 0            # texture variant
+    litter: str = ""            # bottle / can / cup / paper / wrapper / receipt
 
     @property
     def stages(self):
@@ -156,6 +160,12 @@ class Ped:
     dwell: float = 0.0
     since_print: float = 0.0
     gone: bool = False
+    carry: str | None = None    # cup / phone / bag / umbrella
+    spill_t: float | None = None
+    spill_kind: str = ""
+    spill_from: tuple = (0.0, 0.0, 0.0)   # x, y, yaw at the moment of the spill
+    spill_cup: tuple | None = None        # where the dropped cup lands
+    spill_at: tuple = (0.0, 0.0)          # where the liquid lands
 
 
 # =============================================================================
@@ -290,7 +300,7 @@ class StationSwarmSim:
             r.path = []
         return True
 
-    def spawn_mess(self, kind, x, y, radius=None, amount=None, phantom=False):
+    def spawn_mess(self, kind, x, y, radius=None, amount=None, phantom=False, heading=None, delay=0.0, litter=None):
         spec = MESS_TYPES[kind]
         g = self.ped_grid
         if not g.is_free(x, y) and not phantom:
@@ -299,6 +309,11 @@ class StationSwarmSim:
         amount = amount or self.rng.uniform(*spec["amount"])
         m = Mess(self._next_mess, kind, x, y, radius or self.rng.uniform(*spec["radius"]), amount, self.t,
                  phantom=phantom, amount=amount, est_x=x, est_y=y)
+        m.appear_t = self.t + delay
+        m.heading = heading if heading is not None else self.rng.uniform(-math.pi, math.pi)
+        m.variant = m.id % 3
+        if kind == "litter":
+            m.litter = litter or self.rng.choice(("bottle", "can", "paper", "wrapper", "receipt", "bottle"))
         self.messes[m.id] = m
         self._next_mess += 1
         if not phantom:
@@ -358,6 +373,10 @@ class StationSwarmSim:
 
     def _add_ped(self, x, y, goals):
         p = Ped(self._next_ped, x, y, goals, speed=self.rng.uniform(1.0, 1.45), phase=self.rng.uniform(0, 6.28))
+        r = self.rng.random()
+        p.carry = "cup" if r < 0.14 else "phone" if r < 0.26 else "bag" if r < 0.5 else None
+        if self.rain and p.carry in (None, "bag") and self.rng.random() < 0.45:
+            p.carry = "umbrella"
         self._next_ped += 1
         self.peds.append(p)
         return p
@@ -413,6 +432,8 @@ class StationSwarmSim:
                 p.goals.pop(0)
                 if gname in ("store", "kiosk", "vending"):
                     p.food = True
+                    if p.carry in (None, "bag") and self.rng.random() < 0.55:
+                        p.carry = "cup"  # bought a coffee / drink
                 if gname in ("store", "kiosk", "tickets", "vending", "lockers", "waiting"):
                     p.dwell = self.rng.uniform(3, 12)
                 if not p.goals:
@@ -456,8 +477,12 @@ class StationSwarmSim:
         if self._open_count() >= self.cfg.max_messes:
             return
         rate = self.cfg.mess_rate
+        if p.dwell <= 0 and p.carry == "cup" and self.rng.random() < dt * 0.0012 * rate:
+            self.ped_spill(p, "liquid")
+        elif p.dwell <= 0 and p.food and self.rng.random() < dt * 0.0008 * rate:
+            self.ped_spill(p, "food_spill")
         if self.rng.random() < dt * 0.0016 * rate:
-            self.spawn_mess("litter", p.x, p.y)
+            self.spawn_mess("litter", p.x, p.y, heading=p.yaw)
         if p.food and self.rng.random() < dt * 0.004 * rate:
             self.spawn_mess("crumbs", p.x, p.y, radius=self.rng.uniform(0.2, 0.4), amount=self.rng.uniform(2, 4))
         # stepping through an un-cleaned liquid spill makes shoes sticky
@@ -477,8 +502,47 @@ class StationSwarmSim:
                     trail.amount0 = max(trail.amount0, trail.amount)
                     trail.radius = min(trail.radius + 0.05, 0.9)
                 else:
-                    self.spawn_mess("footprints", p.x, p.y, radius=self.rng.uniform(0.25, 0.4), amount=amt)
+                    self.spawn_mess("footprints", p.x, p.y, radius=self.rng.uniform(0.3, 0.45), amount=amt, heading=p.yaw)
             p.wet *= 0.72
+
+    def ped_spill(self, p, kind="liquid"):
+        """A passenger trips / fumbles: the drink (or bento) hits the floor in front of them."""
+        had_cup = p.carry == "cup"
+        c, s = math.cos(p.yaw), math.sin(p.yaw)
+        p.spill_t = self.t
+        p.spill_kind = kind
+        p.spill_from = (p.x, p.y, p.yaw)
+        sx, sy = p.x + c * 0.7, p.y + s * 0.7
+        p.spill_at = (sx, sy)
+        p.dwell = max(p.dwell, 1.8)   # stops, looks down
+        p.carry = None if had_cup else p.carry
+        p.food = False if kind == "food_spill" else p.food
+        m = self.spawn_mess(kind, sx, sy, heading=p.yaw, delay=0.45)
+        p.spill_at = (m.x, m.y)
+        p.spill_cup = None
+        if had_cup:
+            cx, cy = p.x + c * 1.0 - s * 0.25, p.y + s * 1.0 + c * 0.25
+            cup = self.spawn_mess("litter", cx, cy, heading=p.yaw + 1.2, delay=0.5, litter="cup")
+            p.spill_cup = (cup.x, cup.y)
+        what = "coffee" if had_cup else ("a bento box" if kind == "food_spill" else "a drink")
+        self.log("SPILL", f"Passenger dropped {what} near ({sx:.0f}, {sy:.0f}) - S{m.id}")
+        return m
+
+    def _spill_near(self, kind, x, y):
+        """Hotspot spills are pinned on a real passenger nearby when there is one."""
+        best = None
+        for p in self.peds:
+            if p.gone or p.dwell > 0 or p.spill_t is not None and self.t - p.spill_t < 10:
+                continue
+            d = (p.x - x) ** 2 + (p.y - y) ** 2
+            if d < 25 and (best is None or d < best[0]):
+                best = (d, p)
+        if best is None:
+            return self.spawn_mess(kind, x, y)
+        p = best[1]
+        if kind == "liquid" and p.carry in (None, "bag"):
+            p.carry = "cup"
+        return self.ped_spill(p, kind)
 
     # ============================================================== messes
     def _open_count(self):
@@ -491,7 +555,10 @@ class StationSwarmSim:
                 if cond == "rain" and not self.rain:
                     continue
                 if self.rng.random() < per_min / 60.0 * dt * rate:
-                    self.spawn_mess(kind, self.rng.gauss(x, sx), self.rng.gauss(y, sy))
+                    if kind in ("liquid", "food_spill") and cond is None:
+                        self._spill_near(kind, self.rng.gauss(x, sx), self.rng.gauss(y, sy))
+                    else:
+                        self.spawn_mess(kind, self.rng.gauss(x, sx), self.rng.gauss(y, sy))
             if self.rng.random() < L.DUST_PER_MIN / 60.0 * dt * rate:
                 for _ in range(10):
                     x, y = self.rng.uniform(L.XMIN + 1, L.XMAX - 1), self.rng.uniform(L.YMIN + 1, L.YMAX - 1)
@@ -501,7 +568,8 @@ class StationSwarmSim:
             if self.rng.random() < L.EDGE_DUST_PER_MIN / 60.0 * dt * rate:
                 (ax, ay), (bx, by) = self.rng.choice(self._edge_segs)
                 u = self.rng.random()
-                self.spawn_mess("edge_dust", ax + (bx - ax) * u, ay + (by - ay) * u)
+                self.spawn_mess("edge_dust", ax + (bx - ax) * u, ay + (by - ay) * u,
+                                heading=math.atan2(by - ay, bx - ax))
         # smart bins fill with passing traffic and report themselves when full
         for i, (bx, by) in enumerate(L.BINS):
             self.bin_fill[i] = min(1.0, self.bin_fill[i] + dt * 0.0016 * rate * (1 + 0.15 * self._peds_near(bx, by, 5)))
@@ -521,7 +589,7 @@ class StationSwarmSim:
 
     # =========================================================== detection
     def _detect(self, dt):
-        undetected = [m for m in self.messes.values() if m.open and m.detected_t is None]
+        undetected = [m for m in self.messes.values() if m.open and m.detected_t is None and m.appear_t <= self.t]
         sensors = []
         for r in self.robots:
             if r.can_sense() and r.status != "towed":
@@ -937,7 +1005,7 @@ class StationSwarmSim:
             return False
         auction = self.cfg.policy == "auction"
         for m in self.messes.values():
-            if m.open and not m.phantom and r.eff(m.capability) >= (0.5 if auction else 0.01) and \
+            if m.open and not m.phantom and m.appear_t <= self.t and r.eff(m.capability) >= (0.5 if auction else 0.01) and \
                     math.hypot(m.x - r.x, m.y - r.y) < r.spec.radius + m.radius * 0.7:
                 if auction:
                     if m.assigned is not None and m.assigned != r.id:

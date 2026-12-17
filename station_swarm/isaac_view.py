@@ -12,9 +12,15 @@ import math
 
 from pxr import Gf, Sdf, Usd, UsdGeom, Vt
 
-from .config import MESS_TYPES
+from pathlib import Path
+
+from . import dirt
+from .humans import HumanFactory
 from .isaac_scene import _clean, bind, box, cyl, material, quad, sphere
 from .layout import BINS
+
+WET = ("liquid", "food_spill", "mud", "footprints")
+GROW_S = 1.5   # seconds a fresh spill takes to spread to full size
 
 def _xf(stage, path):
     return UsdGeom.Xform.Define(stage, _clean(path))
@@ -40,11 +46,15 @@ class SwarmView:
         UsdGeom.Xform.Define(stage, "/World/Swarm/People")
         UsdGeom.Xform.Define(stage, "/World/Swarm/Messes")
         self._status_mats = {k: material(stage, f"Status_{k}", c, emissive=tuple(v * 6 for v in c)) for k, c in STATUS_COLORS.items()}
+        dirt_tex = dirt.generate(Path(tex["terrazzo_albedo"]).parent / "dirt", preset["texture_res"])
         self._mess_mats = {}
-        for kind in ("liquid", "food_spill", "mud", "footprints", "dust", "edge_dust", "crumbs"):
-            wet = kind in ("liquid", "food_spill", "mud", "footprints")
-            self._mess_mats[kind] = material(stage, f"Mess_{kind}", tex=tex[f"stain_{kind}"], rough=0.04 if wet else 0.85,
-                                             opacity_from_tex=True, clearcoat=1.0 if wet else 0.0)
+        for (kind, v), path in dirt_tex.items():
+            wet = kind in WET
+            self._mess_mats[(kind, v)] = material(stage, f"Mess_{kind}_{v}", tex=path, rough=0.03 if wet else 0.9,
+                                                  opacity_from_tex=True, clearcoat=1.0 if wet else 0.0)
+        self.humans = HumanFactory(stage, self.detail)
+        self.litter = dirt.LitterFactory(stage)
+        self.fx = {}
         self._m = {
             "white": material(stage, "RobotWhite", (0.92, 0.93, 0.94), rough=0.25),
             "black": material(stage, "RobotBlack", (0.04, 0.04, 0.05), rough=0.4),
@@ -63,11 +73,6 @@ class SwarmView:
         for role, spec_color in (("scout", (0.95, 0.95, 0.97)), ("vacuum", (0.10, 0.45, 0.85)), ("mopper", (0.05, 0.62, 0.62)),
                                  ("edge", (0.98, 0.62, 0.08)), ("hauler", (0.30, 0.32, 0.36))):
             self._role_mats[role] = material(stage, f"Body_{role}", spec_color, rough=0.3, metal=0.1)
-        self._skin = [material(stage, f"Skin{k}", c, rough=0.6) for k, c in
-                      enumerate(((0.87, 0.72, 0.6), (0.78, 0.6, 0.47), (0.62, 0.45, 0.33), (0.92, 0.8, 0.7)))]
-        self._cloth = [material(stage, f"Cloth{k}", c, rough=0.8) for k, c in enumerate((
-            (0.08, 0.09, 0.12), (0.18, 0.2, 0.28), (0.5, 0.5, 0.52), (0.85, 0.85, 0.83), (0.35, 0.25, 0.2),
-            (0.12, 0.22, 0.4), (0.55, 0.12, 0.15), (0.25, 0.35, 0.25)))]
         self.robots = {}
         for r in sim.robots:
             self.robots[r.id] = self._make_robot(r)
@@ -163,69 +168,86 @@ class SwarmView:
 
     # ------------------------------------------------------------- people
     def _make_person(self, p):
-        st = self.stage
-        root = f"/World/Swarm/People/P_{p.id}"
-        x = _xf(st, root)
-        t_op = x.AddTranslateOp()
-        rz_op = x.AddRotateZOp()
-        k = p.id
-        top = self._cloth[k % len(self._cloth)]
-        legs = self._cloth[(k * 3 + 1) % 3]
-        skin = self._skin[k % len(self._skin)]
-        h = 0.92 + 0.12 * ((k * 37) % 10) / 10
-        x.AddScaleOp().Set(Gf.Vec3f(h, h, h))
-        sphere(st, root + "/Torso", (0, 0, 1.22), 0.2, top, scale=(0.75, 1.0, 1.55))
-        sphere(st, root + "/Head", (0, 0, 1.66), 0.105, skin, scale=(1, 0.9, 1.15))
-        if self.detail != "low":
-            sphere(st, root + "/Hair", (-0.015, 0, 1.71), 0.1, self._cloth[0], scale=(1, 0.92, 0.8))
-        ops = []
-        for side in (-1, 1):
-            hip = _xf(st, f"{root}/Hip_{side}")
-            hip.AddTranslateOp().Set(Gf.Vec3d(0, side * 0.09, 0.9))
-            op = hip.AddRotateYOp()
-            cyl(st, f"{root}/Hip_{side}/Leg", (0, 0, -0.44), 0.065, 0.88, legs)
-            box(st, f"{root}/Hip_{side}/Shoe", (0.05, 0, -0.87), (0.24, 0.1, 0.07), self._m["black"])
-            ops.append((op, side))
-            if self.detail != "low":
-                sh = _xf(st, f"{root}/Shoulder_{side}")
-                sh.AddTranslateOp().Set(Gf.Vec3d(0, side * 0.21, 1.45))
-                aop = sh.AddRotateYOp()
-                cyl(st, f"{root}/Shoulder_{side}/Arm", (0, 0, -0.3), 0.045, 0.6, top)
-                ops.append((aop, -side * 0.7))
-        if self.detail == "high" and k % 3 == 0:
-            box(st, root + "/Bag", (-0.05, 0.27, 0.95), (0.32, 0.1, 0.26), self._cloth[(k + 4) % len(self._cloth)])
-        return {"t": t_op, "rz": rz_op, "limbs": ops}
+        return self.humans.build(f"/World/Swarm/People/P_{p.id}", p.id, p.carry)
 
     # ------------------------------------------------------------- messes
     def _make_mess(self, m):
         st = self.stage
         root = f"/World/Swarm/Messes/S_{m.id}"
-        x = _xf(st, root)
+        x = UsdGeom.Xform.Define(st, root)
         x.AddTranslateOp().Set(Gf.Vec3d(m.x, m.y, 0.0))
-        x.AddRotateZOp().Set((m.id * 47) % 360)
-        s_op = x.AddScaleOp()
+        x.AddRotateZOp().Set(math.degrees(m.heading))
+        decal = UsdGeom.Xform.Define(st, root + "/DecalXf")
+        s_op = decal.AddScaleOp()
+        s_op.Set(Gf.Vec3f(m.radius, m.radius, 1))
         if m.kind == "litter":
-            k = m.id % 3
-            if k == 0:
-                cyl(st, root + "/Bottle", (0, 0, 0.035), 0.035, 0.2, self._m["pet"], axis="X")
-            elif k == 1:
-                cyl(st, root + "/Can", (0, 0, 0.033), 0.033, 0.12, self._m["can"], axis="Y")
-            else:
-                sphere(st, root + "/Paper", (0, 0, 0.04), 0.05, self._m["paper"], scale=(1.2, 1, 0.8))
-            s_op.Set(Gf.Vec3f(1, 1, 1))
-        elif m.kind == "bin_full":
-            s_op.Set(Gf.Vec3f(1, 1, 1))
+            self.litter.build(root + "/Item", m.litter or "paper", m.id)
+            s_op = None
+        elif m.kind != "bin_full":
+            z = 0.002 + (m.id % 9) * 0.0003  # avoid z-fighting between overlapping decals
+            w, h = (2.0, 0.5) if m.kind == "edge_dust" else (2.0, 2.0)
+            quad(st, root + "/DecalXf/Decal", (0, 0, z), w, h, "+Z", self._mess_mats[(m.kind, m.variant % dirt.VARIANTS)])
+            if m.kind in ("crumbs", "food_spill") and self.detail != "low":
+                self.litter.crumbs3d(root + "/Bits", m.radius, m.id, food=m.kind == "food_spill",
+                                     count=6 if self.detail == "medium" else 12)
         else:
-            z = 0.003 + (m.id % 7) * 0.0004  # avoid z-fighting between overlapping decals
-            quad(st, root + "/Decal", (0, 0, z), 2.0, 2.0, "+Z", self._mess_mats[m.kind])
-            s_op.Set(Gf.Vec3f(m.radius, m.radius, 1))
+            s_op = None
         marker = UsdGeom.Cone.Define(st, root + "/Marker")
         marker.GetRadiusAttr().Set(0.12)
         marker.GetHeightAttr().Set(0.25)
         xm = UsdGeom.Xformable(marker)
         mt = xm.AddTranslateOp()
         xm.AddRotateXOp().Set(180)
-        return {"x": x, "s": s_op, "marker": marker, "mt": mt, "mstate": None}
+        marker.GetPrim().GetAttribute("visibility").Set("invisible")
+        x.GetPrim().GetAttribute("visibility").Set("invisible" if m.appear_t > self.sim.t else "inherited")
+        return {"x": x, "s": s_op, "marker": marker, "mt": mt, "mstate": "hidden", "shown": m.appear_t <= self.sim.t}
+
+    # ------------------------------------------------------------- spill FX
+    def _start_fx(self, p):
+        """Falling cup + splash droplets, played from the passenger's hand to the floor."""
+        root = f"/World/Swarm/FX/Spill_{p.id}_{int(p.spill_t * 10)}"
+        fx = {"root": root, "t0": p.spill_t, "from": p.spill_from, "at": p.spill_at, "cup": p.spill_cup,
+              "drops": self.litter.splash(root, count=14 if p.spill_kind == "liquid" else 6), "seed": p.id}
+        if p.spill_cup:
+            g = UsdGeom.Xform.Define(self.stage, _clean(root + "/Cup"))
+            fx["cup_t"] = g.AddTranslateOp()
+            fx["cup_r"] = g.AddRotateXYZOp()
+            self.litter.build(root + "/Cup/Item", "cup", p.id)
+        self.fx[root] = fx
+
+    def _update_fx(self):
+        now = self.sim.t
+        for key, fx in list(self.fx.items()):
+            age = now - fx["t0"]
+            if age > 1.6:
+                self.stage.RemovePrim(_clean(key))
+                del self.fx[key]
+                continue
+            px, py, yaw = fx["from"]
+            c, s = math.cos(yaw), math.sin(yaw)
+            hand = (px + c * 0.35 - s * 0.2, py + s * 0.35 + c * 0.2, 1.05)
+            ax, ay = fx["at"]
+            if fx.get("cup") is not None:
+                k = min(1.0, age / 0.5)
+                cx, cy = fx["cup"]
+                z = hand[2] * (1 - k) + 0.6 * math.sin(math.pi * k) * 0.35
+                fx["cup_t"].Set(Gf.Vec3d(hand[0] + (cx - hand[0]) * k, hand[1] + (cy - hand[1]) * k, max(0.0, z)))
+                fx["cup_r"].Set(Gf.Vec3f(0, 0, math.degrees(yaw)) if k >= 1 else Gf.Vec3f(400 * k, 90 * k, math.degrees(yaw)))
+                if k >= 1:  # the cup litter mess takes over at the landing spot
+                    self.stage.GetPrimAtPath(_clean(key + "/Cup")).GetAttribute("visibility").Set("invisible")
+            # droplets leave the cup, arc forward and splash out radially from the impact point
+            n = len(fx["drops"])
+            for i, op in enumerate(fx["drops"]):
+                a = yaw + (i - n / 2) * 0.32
+                if age < 0.45:
+                    k = age / 0.45
+                    op.Set(Gf.Vec3d(hand[0] + (ax - hand[0]) * k + 0.05 * math.cos(a), hand[1] + (ay - hand[1]) * k + 0.05 * math.sin(a),
+                                    hand[2] * (1 - k) + 0.25 * math.sin(math.pi * k)))
+                else:
+                    t2 = age - 0.45
+                    sp = 0.8 + 0.6 * ((i * 7 + fx["seed"]) % 5) / 5
+                    z = 0.35 * sp * t2 - 4.9 * t2 * t2
+                    op.Set(Gf.Vec3d(ax + math.cos(a) * sp * t2, ay + math.sin(a) * sp * t2, max(-0.05, z)))
 
     # --------------------------------------------------------------- sync
     def sync(self, t_wall):
@@ -271,17 +293,24 @@ class SwarmView:
         for p in sim.peds:
             alive.add(p.id)
             v = self.people.get(p.id)
+            if v is not None and v["carry"] != p.carry and not (v["carry"] == "cup" and p.carry is None):
+                self.stage.RemovePrim(f"/World/Swarm/People/P_{p.id}")  # picked up a coffee: rebuild with it
+                v = None
             if v is None:
                 v = self.people[p.id] = self._make_person(p)
-            bob = abs(math.sin(p.phase)) * 0.025 if p.dwell <= 0 else 0.0
-            v["t"].Set(Gf.Vec3d(p.x, p.y, bob))
+            if p.spill_t is not None and sim.t - p.spill_t < 0.2 and v.get("spilled") != p.spill_t:
+                v["spilled"] = p.spill_t
+                if "cup" in v["props"]:
+                    v["props"]["cup"].GetPrim().GetAttribute("visibility").Set("invisible")
+                    v["carry"] = None
+                self._start_fx(p)
+            v["t"].Set(Gf.Vec3d(p.x, p.y, 0.0))
             v["rz"].Set(math.degrees(p.yaw))
-            swing = math.sin(p.phase) * 28.0 if p.dwell <= 0 else 0.0
-            for op, side in v["limbs"]:
-                op.Set(swing * side)
+            HumanFactory.animate(v, p, sim.t)
         for pid in [k for k in self.people if k not in alive]:
             self.stage.RemovePrim(f"/World/Swarm/People/P_{pid}")
             del self.people[pid]
+        self._update_fx()
 
         # messes
         for m in list(sim.messes.values()):
@@ -293,8 +322,15 @@ class SwarmView:
                     continue
                 v = self.messes[m.id] = self._make_mess(m)
             if m.open:
-                if m.kind not in ("litter", "bin_full"):
+                if not v["shown"]:
+                    if m.appear_t > sim.t:
+                        continue
+                    v["x"].GetPrim().GetAttribute("visibility").Set("inherited")
+                    v["shown"] = True
+                if v["s"] is not None:
                     f = 0.25 + 0.75 * math.sqrt(m.remaining_fraction)
+                    grow = min(1.0, (sim.t - m.appear_t) / GROW_S)
+                    f *= 0.15 + 0.85 * (1 - (1 - grow) ** 3)  # ease-out spread of a fresh spill
                     v["s"].Set(Gf.Vec3f(m.radius * f, m.radius * f, 1))
                 state = "hidden" if m.detected_t is None else ("cleaning" if m.stage_started else
                                                                  ("travel" if m.assigned is not None else "failed"))

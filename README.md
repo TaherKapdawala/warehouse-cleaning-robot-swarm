@@ -15,9 +15,20 @@ messes are, bid for jobs in task auctions, and cover for broken teammates.
 | Edge bot (EDG) | Dust along walls, fences, under benches | Covers open-floor vacuuming at 55% |
 | Hauler (HAL) | Litter, full smart bins, **tows broken robots** | Needs the 1.6 m staff passage |
 
+Videos: [overview](docs/media/station_swarm_v1_overview.mp4) · [robot follow-cam](docs/media/station_swarm_v1_follow.mp4) · [spill → detection → auction → mop-up](docs/media/station_swarm_v2_spill_demo.mp4)
+
 Messes come from people: train arrivals send crowds through the gates, shoppers drop
 crumbs, drinks spill at vending machines, rain brings mud and umbrella drips, and people who
-step in an uncleaned spill track sticky footprints across the hall. A dropped bento is a
+step in an uncleaned spill track sticky footprints across the hall. Spills are visible events:
+a passenger carrying a coffee fumbles, the arm jerks forward, the cup tumbles to the floor
+(it becomes litter for a hauler), droplets splash out and the puddle spreads over 1.5 s.
+Passengers are articulated figures (hips, knees, ankles, shoulders, elbows, hands, head) with a
+procedural walking gait, varied outfits (suits, coats, skirts, school uniforms, hoodies), hair
+styles, bags and backpacks, coffee cups, phones they look down at, and umbrellas in the rain.
+Dirt has three texture variants per kind (coffee rings with satellite droplets, juice, mud with
+shoe treads, sole-shaped footprints aligned with the walking direction, fibrous dust, wall-edge
+dust strips, rice and crumbs with 3D bits) plus 3D litter (PET bottles, crushed cans, coffee
+cups, onigiri wrappers, receipts). A dropped bento is a
 two-stage job (vacuum, then mop). Detection is not free: scouts, every robot's camera,
 four ceiling CCTV cameras and smart bins report messes, with noise and occasional
 false alarms that the first robot to arrive cancels.
@@ -62,6 +73,8 @@ Other tools:
 .venv/bin/python scripts/swarm_benchmark.py --minutes 20 --seeds 3 --rain
 # Stills (and optional MP4) for pitch decks -> results/stills/<preset>/
 OMNI_KIT_ACCEPT_EULA=YES .venv/bin/python scripts/render_station_stills.py --preset ultra --video 30 --camera Follow
+# A passenger spills a coffee; watch detection, auction and mop-up (with event overlay)
+OMNI_KIT_ACCEPT_EULA=YES .venv/bin/python scripts/render_station_stills.py --preset balanced --spill-demo 25 --people-shot
 # Logic tests (no GPU)
 .venv/bin/python -m pytest tests -q
 ```
@@ -72,8 +85,8 @@ Code: `station_swarm/` (`sim.py` swarm logic, `navgrid.py` routing, `layout.py` 
 
 **Limits.** Robot motion is kinematic (unicycle model with acceleration and turn limits,
 exact-geometry collision checks), not PhysX wheel dynamics. Detection is a probabilistic
-sensor model on ground truth, not a trained vision network. People are procedural low-poly
-walkers, not animated characters. The benchmark numbers come from this model's
+sensor model on ground truth, not a trained vision network. People are procedural articulated
+figures with a scripted gait, not motion-captured characters. The benchmark numbers come from this model's
 assumed mess rates and robot speeds; treat them as directional until calibrated with real
 station data.
 

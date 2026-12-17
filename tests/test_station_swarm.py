@@ -178,3 +178,17 @@ def test_dirt_driven_beats_fixed_routes_on_hazards():
         run(sim, 600)
         results[policy] = sim.metrics.summary(sim)
     assert results["auction"]["hazard_response_median_s"] < results["fixed_routes"]["hazard_response_median_s"]
+
+
+def test_passenger_spill_drops_drink_and_cup():
+    sim = quiet_sim({"mopper": 1, "hauler": 1})
+    p = sim._add_ped(0.0, -6.0, ["entrance_C"])
+    p.carry, p.yaw = "cup", 0.0
+    m = sim.ped_spill(p, "liquid")
+    cups = [x for x in sim.messes.values() if x.kind == "litter" and x.litter == "cup"]
+    assert m.kind == "liquid" and m.x > p.x          # lands in front of the passenger
+    assert len(cups) == 1 and p.carry is None and p.dwell > 0
+    assert m.appear_t > sim.t                         # still falling: not visible or detectable yet
+    sim.robots[0].x, sim.robots[0].y = 1.5, -6.0
+    sim._detect(0.1)
+    assert m.detected_t is None

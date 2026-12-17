@@ -11,6 +11,7 @@ Output: results/stills/<preset>/*.png (and station_<camera>.mp4)
 """
 import argparse
 import asyncio
+import math
 import shutil
 import subprocess
 import sys
@@ -31,6 +32,9 @@ ap.add_argument("--video", type=float, default=0.0, help="seconds of video to re
 ap.add_argument("--camera", default="Overview", help="camera for --video")
 ap.add_argument("--fps", type=int, default=15)
 ap.add_argument("--seed", type=int, default=7)
+ap.add_argument("--spill-demo", type=float, default=0.0,
+                help="seconds of video: a passenger drops a coffee, then the swarm detects, bids and mops (fast-forwarded)")
+ap.add_argument("--people-shot", action="store_true", help="also save a close-up still of a walking passenger")
 args = ap.parse_args()
 preset = dict(PRESETS[args.preset])
 W, H = preset["width"], preset["height"]
@@ -44,7 +48,7 @@ import carb  # noqa: E402
 import numpy as np  # noqa: E402
 import omni.replicator.core as rep  # noqa: E402
 import omni.usd  # noqa: E402
-from PIL import Image  # noqa: E402
+from PIL import Image, ImageDraw, ImageFont  # noqa: E402
 from pxr import UsdGeom  # noqa: E402
 
 from station_swarm import isaac_scene, textures  # noqa: E402
@@ -89,7 +93,6 @@ def follow_target():
 
 
 def place_follow():
-    import math
     r = follow_target()
     eye = (r.x - math.cos(r.yaw) * 2.6, r.y - math.sin(r.yaw) * 2.6, 1.6)
     tgt = (r.x + math.cos(r.yaw) * 1.5, r.y + math.sin(r.yaw) * 1.5, 0.3)
@@ -143,13 +146,129 @@ async def capture():
                 print(f"[render] video frame {f}/{n}", flush=True)
         ann.detach()
         rp.destroy()
+    if args.people_shot:
+        walkers = [p for p in sim.peds if p.dwell <= 0]
+        if walkers:
+            p = max(walkers, key=lambda q: (q.carry is not None, -abs(q.y)))
+            c, s_ = math.cos(p.yaw), math.sin(p.yaw)
+            eye = (p.x + c * 2.6 - s_ * 1.2, p.y + s_ * 2.6 + c * 1.2, 1.5)
+            cam = stage.GetPrimAtPath("/World/Cameras/Follow")
+            UsdGeom.Xformable(cam).GetOrderedXformOps()[0].Set(look_at_matrix(eye, (p.x, p.y, 1.0)))
+            view.set_ceiling(True)
+            rp = rep.create.render_product("/World/Cameras/Follow", (W, H))
+            ann = rep.annotators.get("rgb"); ann.attach(rp)
+            for _ in range(args.settle):
+                await rep.orchestrator.step_async()
+            Image.fromarray(to_rgb(ann.get_data()).astype(np.uint8)).save(OUT / "People.png")
+            print("[render] People close-up saved", flush=True)
+            ann.detach(); rp.destroy()
+    if args.spill_demo > 0:
+        await spill_demo()
     await rep.orchestrator.wait_until_complete_async()
+
+
+def overlay(img, lines, clock):
+    d = ImageDraw.Draw(img, "RGBA")
+    try:
+        f = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", max(14, H // 45))
+    except OSError:
+        f = ImageFont.load_default()
+    d.rectangle((0, H - (len(lines) + 1) * (H // 36) - 10, W, H), fill=(8, 12, 18, 190))
+    d.text((14, H - (len(lines) + 1) * (H // 36) - 4), clock, font=f, fill=(255, 210, 90, 255))
+    for k, t in enumerate(lines):
+        d.text((14, H - (len(lines) - k) * (H // 36) - 6), t, font=f, fill=(235, 240, 245, 255))
+    return img
+
+
+async def spill_demo():
+    from station_swarm.navgrid import exact_clearance
+    moppers = [r for r in sim.robots if r.role == "mopper" and r.healthy]
+    grid = sim.ped_grid
+
+    def score(q):
+        c, s_ = math.cos(q.yaw), math.sin(q.yaw)
+        spot = (q.x + c * 1.6, q.y + s_ * 1.6)
+        if exact_clearance(*spot) < 1.8:          # open floor, not beside a machine
+            return None
+        d = min((math.dist(spot, (m.x, m.y)) for m in moppers), default=15)
+        if not 8 <= d <= 25:                       # far enough to watch the mopper drive in
+            return None
+        return abs(d - 14) + (0 if q.carry == "cup" else 2)
+
+    cands = [(score(q), q) for q in sim.peds if q.dwell <= 0]
+    cands = [(sc, q) for sc, q in cands if sc is not None]
+    if not cands:
+        print("[render] no suitable passenger for the spill demo", flush=True)
+        return
+    p = min(cands, key=lambda c: c[0])[1]
+    c, s_ = math.cos(p.yaw), math.sin(p.yaw)
+    spot = (p.x + c * 1.6, p.y + s_ * 1.6)
+    eye = None
+    for dist in (4.5, 5.5, 3.5, 6.5):
+        for side in (1, -1):
+            for back in (1.5, 0.0, 3.0):
+                e = (spot[0] - side * s_ * dist - c * back, spot[1] + side * c * dist - s_ * back)
+                if exact_clearance(*e) > 0.6 and grid.line_free(e, spot, solid=True) and grid.line_free(e, (p.x, p.y), solid=True):
+                    eye = (e[0], e[1], 1.8)
+                    break
+            if eye:
+                break
+        if eye:
+            break
+    eye = eye or (spot[0] - s_ * 4.5, spot[1] + c * 4.5, 2.6)
+    cam = stage.GetPrimAtPath("/World/Cameras/Follow")
+    UsdGeom.Xformable(cam).GetOrderedXformOps()[0].Set(look_at_matrix(eye, (spot[0], spot[1], 0.5)))
+    view.set_ceiling(True)
+    frames = OUT / "frames_spill"
+    shutil.rmtree(frames, ignore_errors=True); frames.mkdir()
+    rp = rep.create.render_product("/World/Cameras/Follow", (W, H))
+    ann = rep.annotators.get("rgb"); ann.attach(rp)
+    for _ in range(args.settle):
+        await rep.orchestrator.step_async()
+    p.carry = "cup"
+    view.sync(sim.t)          # rebuild the passenger holding the cup
+    n = int(args.spill_demo * args.fps)  # upper bound on clip length
+    spilled_at = None
+    m = None
+    for f in range(n):
+        if f == int(0.8 * args.fps):
+            m = sim.ped_spill(p, "liquid")
+            spilled_at = sim.t
+            print(f"[render] spill S{m.id} at t={sim.t:.1f}", flush=True)
+        # adaptive playback: real time for the spill, fast while waiting for a robot,
+        # near real time while it cleans, then stop shortly after the floor is clean
+        if spilled_at is None or sim.t - spilled_at < 3.0:
+            speed = 1.0
+        elif m.open:
+            near = any(r.task == m.id and math.dist((r.x, r.y), (m.x, m.y)) < 5 for r in sim.robots)
+            speed = 1.5 if near or m.stage_started else 8.0
+        else:
+            speed = 1.0
+            if sim.t - m.done_t > 2.5:
+                print(f"[render] S{m.id} cleaned {m.done_t - spilled_at:.0f}s after the spill", flush=True)
+                break
+        target = sim.t + speed / args.fps
+        while sim.t < target:
+            sim.step()
+        view.sync(sim.t)
+        await rep.orchestrator.step_async()
+        img = Image.fromarray(to_rgb(ann.get_data()).astype(np.uint8))
+        ev = [f"{e[0]:6.0f}s  {e[1]:8s} {e[2]}" for e in sim.events[-4:]]
+        overlay(img, ev, f"sim t = {sim.t:6.1f} s   playback {speed:g}x").save(frames / f"{f:05d}.jpg", quality=92)
+        if f % (args.fps * 5) == 0:
+            print(f"[render] spill frame {f}/{n}", flush=True)
+    ann.detach(); rp.destroy()
 
 
 future = asyncio.ensure_future(capture())
 while not future.done():
     app.update()
 future.result()
+if args.spill_demo > 0 and shutil.which("ffmpeg") and (OUT / "frames_spill").exists():
+    subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-framerate", str(args.fps),
+                    "-i", str(OUT / "frames_spill" / "%05d.jpg"), "-c:v", "libx264", "-crf", "22",
+                    "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(OUT / "station_spill_demo.mp4")], check=True)
+    print(f"[render] video: {OUT / 'station_spill_demo.mp4'}")
 if args.video > 0 and shutil.which("ffmpeg"):
     mp4 = OUT / f"station_{args.camera}.mp4"
     subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-framerate", str(args.fps),
