@@ -7,6 +7,25 @@ A coordinated swarm of **specialist** cleaning robots in a Japanese station conc
 vending machines, coin lockers, tactile paving, departure boards). Robots go where real
 messes are, bid for jobs in task auctions, and cover for broken teammates.
 
+The cleaners are modelled on **SoftBank Robotics' commercial lineup**, sized and paced from the
+published spec sheets (simplified shapes, no logos; fields not published are assumed and marked in
+`station_swarm/config.py`): **Whiz** (vacuum, 455×474×653 mm, 1.8 km/h), **Vacuum 40** (heavy vacuum,
+730×790×900 mm, 720 mm swath, twin side brushes), **Scrubber 50 Pro** (wet scrubber, 700×810×1,070 mm,
+460 mm disc brush, 700 mm squeegee) and **Phantas** (compact vacuum/sweep/scrub/mop with zero-distance
+edge cleaning, 445×585×619 mm). Scouts and haulers are this project's own concept robots.
+Set `SimConfig.softbank = False` for the generic fleet.
+[Fleet close-ups](docs/media/station_swarm_v4_softbank_fleet.jpg)
+
+**Realistic cleaning motion:** a robot that reaches a mess drives overlapping straight lanes across it
+(boustrophedon, ~85% of its swath apart, at its cleaning speed) and cross-hatches at 90° if more passes
+are needed; edge dust is cleaned with passes parallel to the wall. Brushes turn at real speeds only
+while cleaning: side brushes ~120 rpm sweeping inward to the inlet, disc scrub brush ~180 rpm.
+
+**Japanese station CCTV:** the four ceiling cameras are post-processed to look like a station NVR
+feed: wide-angle barrel distortion and vignetting, flat cool colour, noise and compression, ~12 fps,
+and the usual overlay `2026/12/17(木) 08:15:03  CAM-01 / 改札口 Ticket Gates / ● REC`. The live
+**CCTV wall** button shows them; `--cctv-wall 20` renders a [monitor-wall video](docs/media/station_swarm_v4_cctv_wall.mp4).
+
 | Role | Does | Notes |
 |---|---|---|
 | Scout (SCT) | Patrols the stalest, dirtiest areas with a 7 m camera | Fits through 0.6 m fare-gate lanes |
@@ -15,7 +34,7 @@ messes are, bid for jobs in task auctions, and cover for broken teammates.
 | Edge bot (EDG) | Dust along walls, fences, under benches | Covers open-floor vacuuming at 55% |
 | Hauler (HAL) | Litter, full smart bins, **tows broken robots** | Needs the 1.6 m staff passage |
 
-Videos: [photoreal passengers + spill → mop-up](docs/media/station_swarm_v3_realistic_people.mp4) · [overview](docs/media/station_swarm_v1_overview.mp4) · [robot follow-cam](docs/media/station_swarm_v1_follow.mp4) · [spill → detection → auction → mop-up](docs/media/station_swarm_v2_spill_demo.mp4)
+Videos: [SoftBank fleet lane-cleaning a spill](docs/media/station_swarm_v4_softbank_spill.mp4) · [station CCTV wall](docs/media/station_swarm_v4_cctv_wall.mp4) · [photoreal passengers + spill → mop-up](docs/media/station_swarm_v3_realistic_people.mp4) · [overview](docs/media/station_swarm_v1_overview.mp4) · [robot follow-cam](docs/media/station_swarm_v1_follow.mp4) · [spill → detection → auction → mop-up](docs/media/station_swarm_v2_spill_demo.mp4)
 
 Messes come from people: train arrivals send crowds through the gates, shoppers drop
 crumbs, drinks spill at vending machines, rain brings mud and umbrella drips, and people who
@@ -78,6 +97,8 @@ Other tools:
 .venv/bin/python scripts/swarm_benchmark.py --minutes 20 --seeds 3 --rain
 # Stills (and optional MP4) for pitch decks -> results/stills/<preset>/
 OMNI_KIT_ACCEPT_EULA=YES .venv/bin/python scripts/render_station_stills.py --preset ultra --video 30 --camera Follow
+# Station CCTV monitor wall (Japanese security-camera look) and close-ups of each robot model
+OMNI_KIT_ACCEPT_EULA=YES .venv/bin/python scripts/render_station_stills.py --preset balanced --cctv-wall 20 --fleet-shots
 # A passenger spills a coffee; watch detection, auction and mop-up (with event overlay)
 OMNI_KIT_ACCEPT_EULA=YES .venv/bin/python scripts/render_station_stills.py --preset balanced --spill-demo 25 --people-shot
 # Logic tests (no GPU)

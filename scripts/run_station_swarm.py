@@ -253,21 +253,53 @@ cctv_win = {"w": None}
 
 
 def open_cctv():
+    """Station CCTV wall: live renders from the ceiling cameras, processed into the look of
+    Japanese station security cameras (wide-angle lens, NVR overlay, noise, compression)."""
     if cctv_win["w"]:
         cctv_win["w"].visible = True
         return
-    from omni.kit.widget.viewport import ViewportWidget
+    import numpy as np
+    import omni.replicator.core as rep
+    from station_swarm.cctv import CCTV_LABELS, CCTVLook
     n = preset["cctv_feeds"]
-    w = ui.Window("CCTV  |  STATION SECURITY", width=980, height=300 * ((n + 1) // 2) + 40, position_x=560, position_y=60)
+    fw, fh = 480, 270
+    feeds = []
+    for k in range(n):
+        cam = f"CCTV_{k + 1:02d}"
+        rp = rep.create.render_product(f"/World/Cameras/{cam}", (fw, fh))
+        ann = rep.annotators.get("rgb")
+        ann.attach(rp)
+        feeds.append({"cam": cam, "rp": rp, "ann": ann, "look": CCTVLook(fw, fh, seed=k),
+                      "provider": ui.ByteImageProvider()})
+    w = ui.Window("防犯カメラ  |  STATION CCTV", width=2 * fw + 30, height=(fh + 8) * ((n + 1) // 2) + 40,
+                  position_x=560, position_y=60)
     with w.frame:
         with ui.VStack(spacing=4):
             for row in range((n + 1) // 2):
-                with ui.HStack(spacing=6):
-                    for k in range(row * 2, min(n, row * 2 + 2)):
-                        with ui.VStack():
-                            ui.Label(f"CAM-{k + 1:02d}  ● REC", height=18, style={"color": 0xFF78C7E8})
-                            ViewportWidget(camera_path=f"/World/Cameras/CCTV_{k + 1:02d}", resolution=(480, 270))
-    cctv_win["w"] = w
+                with ui.HStack(spacing=6, height=fh):
+                    for f in feeds[row * 2: row * 2 + 2]:
+                        ui.ImageWithProvider(f["provider"], width=fw, height=fh)
+    cctv_win.update(w=w, feeds=feeds, k=0, np=np)
+
+
+def cctv_tick():
+    """Refresh one CCTV feed per frame (round robin) so the wall costs ~20 ms per frame."""
+    feeds = cctv_win.get("feeds")
+    if not feeds or not cctv_win["w"].visible:
+        return
+    f = feeds[cctv_win["k"] % len(feeds)]
+    cctv_win["k"] += 1
+    data = f["ann"].get_data()
+    if isinstance(data, dict):
+        data = data.get("data", data.get("rgb"))
+    np = cctv_win["np"]
+    arr = np.asarray(data)
+    if arr.ndim != 3 or arr.shape[0] == 0:
+        return
+    from station_swarm.cctv import CCTV_LABELS
+    img = f["look"].apply(arr[..., :3], sim.t, *CCTV_LABELS[f["cam"]])
+    rgba = np.dstack([img, np.full(img.shape[:2], 255, np.uint8)])
+    f["provider"].set_data_array(rgba, [img.shape[1], img.shape[0]])
 
 
 def refresh_hud():
@@ -323,6 +355,7 @@ def on_update(_e):
         if steps == 80:
             state["acc"] = 0.0  # CPU cannot keep up at this speed; drop the backlog
     sync_all(now)
+    cctv_tick()
     if state["camera"] == "Follow":
         update_follow_cam()
     if now - state["hud_t"] > 0.25:

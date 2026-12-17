@@ -41,6 +41,10 @@ class RoleSpec:
     payload: float = 60.0       # cleaning-seconds before bin/tank must be serviced
     color: tuple = (0.5, 0.5, 0.5)
     label: str = ""
+    model: str = ""             # visual model key
+    size: tuple = (0.0, 0.0, 0.0)   # W, L, H in metres (published specs where available)
+    clean_width: float = 0.4    # swath of one cleaning pass (m)
+    clean_speed: float = 0.35   # driving speed while cleaning (m/s)
 
 
 ROLES = {
@@ -55,6 +59,33 @@ ROLES = {
     "hauler": RoleSpec("hauler", 0.80, 0.50, 2.5, 0.45, {"pickup": 1.0, "haul": 1.0, "tow": 1.0},
                        drain_move=0.03, payload=1e9, color=(0.30, 0.32, 0.36), label="Hauler"),
 }
+
+# --------------------------------------------------------------------------
+# SoftBank Robotics commercial cleaning robots (dimensions, weights, speeds and
+# swaths from SoftBank / Gausium spec sheets; fields not published are marked
+# "assumed"). Efficiencies are relative to the generic role (1.0).
+#   Whiz            455 x 474 x 653 mm, 30 kg, 1.8 km/h, roller brush, 4 L bag
+#   Vacuum 40       730 x 790 x 900 mm, 93 kg, 1 m/s, roller + 2 side brushes, 720 mm swath, 12 L bag
+#   Scrubber 50 Pro 700 x 810 x 1070 mm, ~150 kg, 460 mm disc brush, 700 mm squeegee, 30/24 L tanks
+#   Phantas         445 x 585 x 619 mm, ~65 kg, vacuum/sweep 465 mm, scrub/mop 330 mm, side brush
+# Scouts and haulers are this project's own concept robots (no SoftBank equivalent).
+# --------------------------------------------------------------------------
+ROBOT_MODELS = {
+    "whiz": RoleSpec("vacuum", 0.50, 0.33, 2.5, 0.55, {"dry": 1.0, "edge": 0.4, "pickup": 0.3},
+                     payload=400.0, color=(0.93, 0.94, 0.95), label="Whiz", model="whiz",
+                     size=(0.455, 0.474, 0.653), clean_width=0.40, clean_speed=0.40),   # swath assumed
+    "vacuum40": RoleSpec("vacuum", 0.90, 0.54, 3.0, 0.60, {"dry": 1.35, "edge": 0.9, "pickup": 0.6},
+                         drain_move=0.025, payload=900.0, color=(0.94, 0.95, 0.96), label="Vacuum 40",
+                         model="vacuum40", size=(0.73, 0.79, 0.90), clean_width=0.72, clean_speed=0.55),
+    "scrubber50": RoleSpec("mopper", 0.70, 0.53, 2.5, 0.55, {"wet": 1.2, "dry": 0.35},
+                           drain_work=0.06, payload=600.0, color=(0.90, 0.91, 0.92), label="Scrubber 50 Pro",
+                           model="scrubber50", size=(0.70, 0.81, 1.07), clean_width=0.46, clean_speed=0.40),  # speed assumed
+    "phantas": RoleSpec("edge", 0.60, 0.37, 2.5, 0.55, {"edge": 1.0, "dry": 0.8, "wet": 0.6, "pickup": 0.2},
+                        payload=360.0, color=(0.95, 0.95, 0.96), label="Phantas", model="phantas",
+                        size=(0.445, 0.585, 0.619), clean_width=0.465, clean_speed=0.35),  # speed assumed
+}
+# Which SoftBank model fills each role, cycling through the list for multiple robots.
+ROLE_MODELS = {"vacuum": ["whiz", "vacuum40", "whiz"], "mopper": ["scrubber50"], "edge": ["phantas"]}
 
 # Failure modes and what they disable. ``needs_tow`` failures leave the robot
 # stuck where it is until a hauler drags it to the maintenance bay.
@@ -75,7 +106,7 @@ PRESETS = {
     "light": dict(
         render_mode="RaytracedLighting", width=1280, height=720, dlss_mode=0,  # DLSS Performance
         reflections=False, translucency=False, indirect_diffuse=False, ambient_occlusion=False,
-        texture_res=1024, ceiling_light_stride=2, people_detail="low", cctv_feeds=0,
+        texture_res=1024, ceiling_light_stride=2, people_detail="low", cctv_feeds=2,
         fleet={"scout": 2, "vacuum": 3, "mopper": 2, "edge": 2, "hauler": 1},
         pedestrians=40, max_messes=70, decor_level=1, film_iso=400.0,
     ),
@@ -111,6 +142,7 @@ class SimConfig:
     mess_rate: float = 1.0           # multiplier on all mess generation
     reauction_period: float = 8.0
     cctv: bool = True                # fixed station cameras also report large spills
+    softbank: bool = True            # SoftBank Robotics models (Whiz, Vacuum 40, Scrubber 50 Pro, Phantas)
 
 
 def sim_config_from_preset(name: str, **overrides) -> SimConfig:

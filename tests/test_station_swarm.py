@@ -192,3 +192,32 @@ def test_passenger_spill_drops_drink_and_cup():
     sim.robots[0].x, sim.robots[0].y = 1.5, -6.0
     sim._detect(0.1)
     assert m.detected_t is None
+
+
+def test_softbank_models_have_published_dimensions():
+    sim = quiet_sim({"vacuum": 2, "mopper": 1, "edge": 1})
+    labels = sorted(r.spec.label for r in sim.robots)
+    assert labels == ["Phantas", "Scrubber 50 Pro", "Vacuum 40", "Whiz"]
+    whiz = next(r for r in sim.robots if r.spec.label == "Whiz")
+    assert whiz.spec.size == (0.455, 0.474, 0.653)
+
+
+def test_cleaning_drives_lanes_instead_of_spinning():
+    sim = quiet_sim({"mopper": 1})
+    r = sim.robots[0]
+    r.x, r.y, r.yaw = -2.0, -6.0, 0.0
+    m = sim.spawn_mess("liquid", 0.0, -6.0, radius=0.9, amount=40.0)
+    m.detected_t = 0.0
+    driven, turned, last = 0.0, 0.0, None
+    for _ in range(int(120 / sim.cfg.dt)):
+        sim.step()
+        if r.cleaning:
+            if last:
+                driven += math.dist(last[:2], (r.x, r.y))
+                turned += abs((r.yaw - last[2] + math.pi) % (2 * math.pi) - math.pi)
+            last = (r.x, r.y, r.yaw)
+        if not m.open:
+            break
+    assert not m.open
+    assert driven > 2.0                                  # it actually drove across the spill
+    assert math.degrees(turned) / driven < 360           # lane U-turns, not pirouettes

@@ -37,6 +37,9 @@ ap.add_argument("--seed", type=int, default=7)
 ap.add_argument("--spill-demo", type=float, default=0.0,
                 help="seconds of video: a passenger drops a coffee, then the swarm detects, bids and mops (fast-forwarded)")
 ap.add_argument("--people-shot", action="store_true", help="also save a close-up still of a walking passenger")
+ap.add_argument("--fleet-shots", action="store_true", help="close-up still of each SoftBank robot model")
+ap.add_argument("--cctv-wall", type=float, default=0.0,
+                help="seconds of video: 2x2 station CCTV monitor wall with the Japanese security-camera look")
 args = ap.parse_args()
 preset = dict(PRESETS[args.preset])
 W, H = preset["width"], preset["height"]
@@ -180,9 +183,72 @@ async def capture():
             Image.fromarray(to_rgb(ann.get_data()).astype(np.uint8)).save(OUT / "People.png")
             print("[render] People close-up saved", flush=True)
             ann.detach(); rp.destroy()
+    if args.fleet_shots:
+        await fleet_shots()
+    if args.cctv_wall > 0:
+        await cctv_wall()
     if args.spill_demo > 0:
         await spill_demo()
     await rep.orchestrator.wait_until_complete_async()
+
+
+async def fleet_shots():
+    """Close-up of each robot model, preferring one that is busy cleaning."""
+    view.set_ceiling(True)
+    seen = set()
+    for r in sorted(sim.robots, key=lambda q: (not q.cleaning, q.id)):
+        key = r.model or r.role
+        if key in seen:
+            continue
+        seen.add(key)
+        h = max(0.6, r.spec.size[2] if r.model else 0.5)
+        c, s_ = math.cos(r.yaw), math.sin(r.yaw)
+        dist = 1.6 + 1.2 * h
+        eye = (r.x + c * dist * 0.75 - s_ * dist * 0.65, r.y + s_ * dist * 0.75 + c * dist * 0.65, 0.5 + 0.9 * h)
+        cam = stage.GetPrimAtPath("/World/Cameras/Follow")
+        UsdGeom.Xformable(cam).GetOrderedXformOps()[0].Set(look_at_matrix(eye, (r.x, r.y, 0.45 * h)))
+        rp = rep.create.render_product("/World/Cameras/Follow", (W, H))
+        ann = rep.annotators.get("rgb"); ann.attach(rp)
+        for _ in range(args.settle):
+            await rep.orchestrator.step_async()
+        name = (r.spec.label or key).replace(" ", "_")
+        Image.fromarray(to_rgb(ann.get_data()).astype(np.uint8)).save(OUT / f"Robot_{name}.png")
+        print(f"[render] robot close-up: {r.name} ({r.spec.label}) {'cleaning' if r.cleaning else r.status}", flush=True)
+        ann.detach(); rp.destroy()
+
+
+async def cctv_wall():
+    from station_swarm.cctv import CCTV_LABELS, CCTVLook, monitor_wall
+    fps = 12  # typical NVR recording rate
+    view.set_ceiling(True)
+    cams = [f"CCTV_{k + 1:02d}" for k in range(4)]
+    looks = [CCTVLook(640, 360, seed=k) for k in range(4)]
+    rps, anns = [], []
+    for cname in cams:
+        rp = rep.create.render_product(f"/World/Cameras/{cname}", (640, 360))
+        ann = rep.annotators.get("rgb"); ann.attach(rp)
+        rps.append(rp); anns.append(ann)
+    for _ in range(args.settle):
+        await rep.orchestrator.step_async()
+    frames_dir = OUT / "frames_cctv"
+    shutil.rmtree(frames_dir, ignore_errors=True); frames_dir.mkdir()
+    n = int(args.cctv_wall * fps)
+    for f in range(n):
+        target = sim.t + 1.0 / fps
+        while sim.t < target:
+            sim.step()
+        sync_all(sim.t)
+        await rep.orchestrator.step_async()
+        feeds = [look.apply(to_rgb(a.get_data()), sim.t, *CCTV_LABELS[c]) for look, a, c in zip(looks, anns, cams)]
+        Image.fromarray(monitor_wall(feeds)).save(frames_dir / f"{f:05d}.jpg", quality=90)
+        if f == n // 2:
+            Image.fromarray(feeds[0]).save(OUT / "CCTV_01_look.png")
+        if f % (fps * 5) == 0:
+            print(f"[render] cctv frame {f}/{n}", flush=True)
+    for a in anns:
+        a.detach()
+    for rp in rps:
+        rp.destroy()
 
 
 def overlay(img, lines, clock):
@@ -233,7 +299,17 @@ async def spill_demo():
         if best and walkers:
             spot = best[1]
             p = min(walkers, key=lambda q: math.dist((q.x, q.y), spot))
-            yaw = 0.0 if spot[0] < 0 else math.pi
+
+            def line_clear(yaw):
+                # the walking line must be open floor and keep away from every robot
+                c0, s0 = math.cos(yaw), math.sin(yaw)
+                for d in [k * 0.5 for k in range(-7, 11)]:
+                    x, y = spot[0] + c0 * d, spot[1] + s0 * d
+                    if exact_clearance(x, y) < 0.8 or any(math.dist((x, y), (r.x, r.y)) < 1.4 for r in sim.robots):
+                        return False
+                return True
+            yaw = next((a for a in [0.0, math.pi, math.pi / 2, -math.pi / 2, 0.79, 2.36, -0.79, -2.36] if line_clear(a)),
+                       0.0 if spot[0] < 0 else math.pi)
             c0, s0 = math.cos(yaw), math.sin(yaw)
             start = (spot[0] - c0 * 3.5, spot[1] - s0 * 3.5)
             end = (spot[0] + c0 * 5.0, spot[1] + s0 * 5.0)
@@ -316,6 +392,11 @@ future = asyncio.ensure_future(capture())
 while not future.done():
     app.update()
 future.result()
+if args.cctv_wall > 0 and shutil.which("ffmpeg") and (OUT / "frames_cctv").exists():
+    subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-framerate", "12",
+                    "-i", str(OUT / "frames_cctv" / "%05d.jpg"), "-c:v", "libx264", "-crf", "23",
+                    "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(OUT / "station_cctv_wall.mp4")], check=True)
+    print(f"[render] video: {OUT / 'station_cctv_wall.mp4'}")
 if args.spill_demo > 0 and shutil.which("ffmpeg") and (OUT / "frames_spill").exists():
     subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-framerate", str(args.fps),
                     "-i", str(OUT / "frames_spill" / "%05d.jpg"), "-c:v", "libx264", "-crf", "22",
