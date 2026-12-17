@@ -23,6 +23,8 @@ from station_swarm.config import PRESETS, sim_config_from_preset  # noqa: E402
 
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument("--preset", default="light", choices=tuple(PRESETS))
+ap.add_argument("--people", default="nvidia", choices=("nvidia", "procedural"),
+                help="nvidia: photoreal motion-matched characters (downloads NVIDIA assets); procedural: offline stick-built people")
 ap.add_argument("--warmup", type=float, default=150.0, help="simulated seconds before capturing")
 ap.add_argument("--cameras", default="Overview,Concourse,Gates,Follow,CCTV_01")
 ap.add_argument("--settle", type=int, default=40, help="render frames before each still is saved")
@@ -43,6 +45,9 @@ from isaacsim import SimulationApp  # noqa: E402
 
 app = SimulationApp({"headless": True, "renderer": preset["render_mode"], "width": W, "height": H,
                      "anti_aliasing": 3, "disable_viewport_updates": True})
+if args.people == "nvidia":
+    from station_swarm.isaac_people import enable_extensions
+    enable_extensions()
 
 import carb  # noqa: E402
 import numpy as np  # noqa: E402
@@ -76,10 +81,21 @@ isaac_scene.build_station(stage, preset, tex, exposure=args.exposure)
 sim = StationSwarmSim(sim_config_from_preset(args.preset, seed=args.seed, rain=args.rain,
                                              scripted_failures=[(args.warmup * 0.6, "MOP-01", "drive_motor")]))
 view = SwarmView(stage, sim, preset, tex)
+from station_swarm.isaac_people import setup_people  # noqa: E402
+
+crowd = setup_people(app, stage, sim, args.preset, args.people, log=lambda m: print(m, flush=True))
+
+
+def sync_all(t):
+    if crowd:
+        crowd.sync()
+    view.sync(t)
+
+
 print(f"[render] warming up {args.warmup:.0f}s of swarm activity", flush=True)
 while sim.t < args.warmup:
     sim.step()
-view.sync(0.0)
+sync_all(0.0)
 for _ in range(10):
     app.update()
 
@@ -137,7 +153,7 @@ async def capture():
             target = sim.t + 1.0 / args.fps
             while sim.t < target:
                 sim.step()
-            view.sync(sim.t)
+            sync_all(sim.t)
             if args.camera == "Follow":
                 place_follow()
             await rep.orchestrator.step_async()
@@ -149,9 +165,11 @@ async def capture():
     if args.people_shot:
         walkers = [p for p in sim.peds if p.dwell <= 0]
         if walkers:
-            p = max(walkers, key=lambda q: (q.carry is not None, -abs(q.y)))
+            from station_swarm.navgrid import exact_clearance
+            open_ = [q for q in walkers if exact_clearance(q.x, q.y) > 2.5] or walkers
+            p = max(open_, key=lambda q: exact_clearance(q.x, q.y))
             c, s_ = math.cos(p.yaw), math.sin(p.yaw)
-            eye = (p.x + c * 2.6 - s_ * 1.2, p.y + s_ * 2.6 + c * 1.2, 1.5)
+            eye = (p.x + c * 2.8 - s_ * 1.0, p.y + s_ * 2.8 + c * 1.0, 1.55)  # in front, slightly to the side
             cam = stage.GetPrimAtPath("/World/Cameras/Follow")
             UsdGeom.Xformable(cam).GetOrderedXformOps()[0].Set(look_at_matrix(eye, (p.x, p.y, 1.0)))
             view.set_ceiling(True)
@@ -187,29 +205,62 @@ async def spill_demo():
 
     def score(q):
         c, s_ = math.cos(q.yaw), math.sin(q.yaw)
-        spot = (q.x + c * 1.6, q.y + s_ * 1.6)
-        if exact_clearance(*spot) < 1.8:          # open floor, not beside a machine
+        # open floor where they are now and along the next 3 m of their walk
+        if any(exact_clearance(q.x + c * d, q.y + s_ * d) < 2.2 for d in (0.0, 1.0, 2.0, 3.0)):
             return None
+        spot = (q.x + c * 1.6, q.y + s_ * 1.6)
         d = min((math.dist(spot, (m.x, m.y)) for m in moppers), default=15)
         if not 8 <= d <= 25:                       # far enough to watch the mopper drive in
             return None
         return abs(d - 14) + (0 if q.carry == "cup" else 2)
 
-    cands = [(score(q), q) for q in sim.peds if q.dwell <= 0]
-    cands = [(sc, q) for sc, q in cands if sc is not None]
-    if not cands:
+    p = None
+    staged = None
+    if crowd:
+        # film-style staging: choose an open spot with a clear camera angle, then walk a real passenger through it
+        best = None
+        for gx in range(-30, 31, 2):
+            for gy in range(-14, 15, 2):
+                if exact_clearance(gx, gy) < 3.0:
+                    continue
+                d = min((math.dist((gx, gy), (m.x, m.y)) for m in moppers), default=15)
+                if not 8 <= d <= 25:
+                    continue
+                sc = abs(d - 14) + 0.1 * abs(gy + 6)
+                if best is None or sc < best[0]:
+                    best = (sc, (gx, gy))
+        walkers = [q for q in sim.peds if q.external and q.dwell <= 0]
+        if best and walkers:
+            spot = best[1]
+            p = min(walkers, key=lambda q: math.dist((q.x, q.y), spot))
+            yaw = 0.0 if spot[0] < 0 else math.pi
+            c0, s0 = math.cos(yaw), math.sin(yaw)
+            start = (spot[0] - c0 * 3.5, spot[1] - s0 * 3.5)
+            end = (spot[0] + c0 * 5.0, spot[1] + s0 * 5.0)
+            crowd.stage_walk(p, start, end, hold_s=12.0)
+            staged = spot
+    for attempt in range(0 if staged else 40):  # wait (in sim time) for a passenger on a good line
+        cands = [(score(q), q) for q in sim.peds if q.dwell <= 0 and q.goals]
+        cands = [(sc, q) for sc, q in cands if sc is not None]
+        if cands:
+            p = min(cands, key=lambda c: c[0])[1]
+            break
+        for _ in range(5):
+            sim.step()
+        sync_all(sim.t)
+        await rep.orchestrator.step_async()
+    if p is None:
         print("[render] no suitable passenger for the spill demo", flush=True)
         return
-    p = min(cands, key=lambda c: c[0])[1]
     c, s_ = math.cos(p.yaw), math.sin(p.yaw)
-    spot = (p.x + c * 1.6, p.y + s_ * 1.6)
+    spot = staged or (p.x + c * 1.6, p.y + s_ * 1.6)
     eye = None
-    for dist in (4.5, 5.5, 3.5, 6.5):
+    for dist in (4.0, 5.0, 3.5, 6.0):
         for side in (1, -1):
-            for back in (1.5, 0.0, 3.0):
+            for back in (1.0, 0.0, 2.5):
                 e = (spot[0] - side * s_ * dist - c * back, spot[1] + side * c * dist - s_ * back)
                 if exact_clearance(*e) > 0.6 and grid.line_free(e, spot, solid=True) and grid.line_free(e, (p.x, p.y), solid=True):
-                    eye = (e[0], e[1], 1.8)
+                    eye = (e[0], e[1], 1.6)
                     break
             if eye:
                 break
@@ -226,12 +277,13 @@ async def spill_demo():
     for _ in range(args.settle):
         await rep.orchestrator.step_async()
     p.carry = "cup"
-    view.sync(sim.t)          # rebuild the passenger holding the cup
+    sync_all(sim.t)          # rebuild the passenger holding the cup
     n = int(args.spill_demo * args.fps)  # upper bound on clip length
     spilled_at = None
     m = None
     for f in range(n):
-        if f == int(0.8 * args.fps):
+        due = (math.dist((p.x, p.y), spot) < 0.9 or f > 6 * args.fps) if staged else f == int(0.5 * args.fps)
+        if spilled_at is None and due:
             m = sim.ped_spill(p, "liquid")
             spilled_at = sim.t
             print(f"[render] spill S{m.id} at t={sim.t:.1f}", flush=True)
@@ -250,7 +302,7 @@ async def spill_demo():
         target = sim.t + speed / args.fps
         while sim.t < target:
             sim.step()
-        view.sync(sim.t)
+        sync_all(sim.t)
         await rep.orchestrator.step_async()
         img = Image.fromarray(to_rgb(ann.get_data()).astype(np.uint8))
         ev = [f"{e[0]:6.0f}s  {e[1]:8s} {e[2]}" for e in sim.events[-4:]]

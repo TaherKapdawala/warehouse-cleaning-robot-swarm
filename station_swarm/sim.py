@@ -166,6 +166,7 @@ class Ped:
     spill_from: tuple = (0.0, 0.0, 0.0)   # x, y, yaw at the moment of the spill
     spill_cup: tuple | None = None        # where the dropped cup lands
     spill_at: tuple = (0.0, 0.0)          # where the liquid lands
+    external: bool = False                # position driven by an animated character (Isaac people mode)
 
 
 # =============================================================================
@@ -428,7 +429,7 @@ class StationSwarmSim:
                 continue
             gname = p.goals[0]
             gx, gy = L.PORTALS[gname]
-            if math.hypot(p.x - gx, p.y - gy) < 0.9:
+            if math.hypot(p.x - gx, p.y - gy) < (1.4 if p.external else 0.9):
                 p.goals.pop(0)
                 if gname in ("store", "kiosk", "vending"):
                     p.food = True
@@ -438,6 +439,12 @@ class StationSwarmSim:
                     p.dwell = self.rng.uniform(3, 12)
                 if not p.goals:
                     p.gone = True
+                continue
+            if p.external:
+                # an animated character walks this passenger; just keep the bookkeeping
+                pos[k] = (p.x, p.y)
+                p.phase += dt * p.speed * 5.5
+                self._ped_messes(p, dt)
                 continue
             (tx, ty), _ = self.ped_grid.step_toward(p.x, p.y, gx, gy)
             dx, dy = tx - p.x, ty - p.y

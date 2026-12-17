@@ -15,14 +15,19 @@ messes are, bid for jobs in task auctions, and cover for broken teammates.
 | Edge bot (EDG) | Dust along walls, fences, under benches | Covers open-floor vacuuming at 55% |
 | Hauler (HAL) | Litter, full smart bins, **tows broken robots** | Needs the 1.6 m staff passage |
 
-Videos: [overview](docs/media/station_swarm_v1_overview.mp4) · [robot follow-cam](docs/media/station_swarm_v1_follow.mp4) · [spill → detection → auction → mop-up](docs/media/station_swarm_v2_spill_demo.mp4)
+Videos: [photoreal passengers + spill → mop-up](docs/media/station_swarm_v3_realistic_people.mp4) · [overview](docs/media/station_swarm_v1_overview.mp4) · [robot follow-cam](docs/media/station_swarm_v1_follow.mp4) · [spill → detection → auction → mop-up](docs/media/station_swarm_v2_spill_demo.mp4)
 
 Messes come from people: train arrivals send crowds through the gates, shoppers drop
 crumbs, drinks spill at vending machines, rain brings mud and umbrella drips, and people who
 step in an uncleaned spill track sticky footprints across the hall. Spills are visible events:
 a passenger carrying a coffee fumbles, the arm jerks forward, the cup tumbles to the floor
 (it becomes litter for a hauler), droplets splash out and the puddle spreads over 1.5 s.
-Passengers are articulated figures (hips, knees, ankles, shoulders, elbows, hands, head) with a
+**Passengers are NVIDIA's photoreal Isaac Sim 6.2 characters by default** (`--people nvidia`): each is a
+behavior agent animated by motion matching over NVIDIA's Human Motion Library on a baked navmesh.
+The swarm sim decides where people go; the agent decides how they walk, and its real position is fed
+back so robots yield to the people you see. Pool size: light 14, balanced 28, ultra 56 characters.
+The assets download from NVIDIA's asset server on first run; if that fails the run falls back to
+the offline procedural people (`--people procedural`): articulated figures (hips, knees, ankles, shoulders, elbows, hands, head) with a
 procedural walking gait, varied outfits (suits, coats, skirts, school uniforms, hoodies), hair
 styles, bags and backpacks, coffee cups, phones they look down at, and umbrellas in the rain.
 Dirt has three texture variants per kind (coffee rings with satellite droplets, juice, mud with

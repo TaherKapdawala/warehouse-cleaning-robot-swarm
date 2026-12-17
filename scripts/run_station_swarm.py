@@ -29,6 +29,8 @@ from station_swarm.config import FAILURES, PRESETS, sim_config_from_preset  # no
 
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument("--preset", default="light", choices=tuple(PRESETS))
+ap.add_argument("--people", default="nvidia", choices=("nvidia", "procedural"),
+                help="nvidia: photoreal motion-matched characters (downloads NVIDIA assets); procedural: offline stick-built people")
 ap.add_argument("--policy", default="auction", choices=("auction", "fixed_routes"))
 ap.add_argument("--rain", action="store_true")
 ap.add_argument("--seed", type=int, default=7)
@@ -55,6 +57,9 @@ simulation_app = SimulationApp({
     "height": args.height or preset["height"],
     "anti_aliasing": 3,  # DLSS
 })
+if args.people == "nvidia":
+    from station_swarm.isaac_people import enable_extensions
+    enable_extensions()
 
 import carb  # noqa: E402
 import omni.kit.app  # noqa: E402
@@ -117,6 +122,17 @@ if args.mtbf is not None:
 sim = StationSwarmSim(sim_config_from_preset(args.preset, **overrides))
 view = SwarmView(stage, sim, preset, tex)
 view.sync(0.0)
+from station_swarm.isaac_people import setup_people  # noqa: E402
+
+crowd = setup_people(simulation_app, stage, sim, args.preset, args.people, log=lambda m: print(m, flush=True))
+
+
+def sync_all(t):
+    if crowd:
+        crowd.sync()
+    view.sync(t)
+
+
 print(f"[station-swarm] stage ready: {isaac_scene.count_prims(stage)} prims, {info['lights']} ceiling lights, "
       f"{len(sim.robots)} robots", flush=True)
 
@@ -126,7 +142,7 @@ if args.headless and not args.ui_smoke:
     while sim.t < args.duration and simulation_app.is_running():
         for _ in range(10):
             sim.step()
-        view.sync(sim.t)
+        sync_all(sim.t)
         simulation_app.update()
     print(f"[station-swarm] {args.duration:.0f}s simulated in {time.time() - t0:.0f}s wall")
     for k, v in sim.metrics.summary(sim).items():
@@ -306,7 +322,7 @@ def on_update(_e):
             steps += 1
         if steps == 80:
             state["acc"] = 0.0  # CPU cannot keep up at this speed; drop the backlog
-    view.sync(now)
+    sync_all(now)
     if state["camera"] == "Follow":
         update_follow_cam()
     if now - state["hud_t"] > 0.25:

@@ -55,6 +55,7 @@ class SwarmView:
         self.humans = HumanFactory(stage, self.detail)
         self.litter = dirt.LitterFactory(stage)
         self.fx = {}
+        self._fx_seen = {}
         self._m = {
             "white": material(stage, "RobotWhite", (0.92, 0.93, 0.94), rough=0.25),
             "black": material(stage, "RobotBlack", (0.04, 0.04, 0.05), rough=0.4),
@@ -291,6 +292,11 @@ class SwarmView:
         # people
         alive = set()
         for p in sim.peds:
+            if p.external:
+                if p.spill_t is not None and sim.t - p.spill_t < 0.2 and self._fx_seen.get(p.id) != p.spill_t:
+                    self._fx_seen[p.id] = p.spill_t
+                    self._start_fx(p)
+                continue
             alive.add(p.id)
             v = self.people.get(p.id)
             if v is not None and v["carry"] != p.carry and not (v["carry"] == "cup" and p.carry is None):
