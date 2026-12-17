@@ -1,4 +1,103 @@
-# Warehouse Cleaning Robot Swarm — Isaac Sim
+# Cleaning Robot Swarm — Isaac Sim
+
+## Station concourse swarm (dirt-driven dispatch)
+
+A coordinated swarm of **specialist** cleaning robots in a Japanese station concourse
+(橋上駅: fare-gate line, three stairwells to platforms 1–6, kiosk, convenience store,
+vending machines, coin lockers, tactile paving, departure boards). Robots go where real
+messes are, bid for jobs in task auctions, and cover for broken teammates.
+
+| Role | Does | Notes |
+|---|---|---|
+| Scout (SCT) | Patrols the stalest, dirtiest areas with a 7 m camera | Fits through 0.6 m fare-gate lanes |
+| Vacuum (VAC) | Dust, crumbs; light litter at 40% | Covers edges at 45% |
+| Mopper (MOP) | Liquids, mud, sticky footprints | Only robot that can do wet work |
+| Edge bot (EDG) | Dust along walls, fences, under benches | Covers open-floor vacuuming at 55% |
+| Hauler (HAL) | Litter, full smart bins, **tows broken robots** | Needs the 1.6 m staff passage |
+
+Videos: [photoreal passengers + spill → mop-up](docs/media/station_swarm_v3_realistic_people.mp4) · [overview](docs/media/station_swarm_v1_overview.mp4) · [robot follow-cam](docs/media/station_swarm_v1_follow.mp4) · [spill → detection → auction → mop-up](docs/media/station_swarm_v2_spill_demo.mp4)
+
+Messes come from people: train arrivals send crowds through the gates, shoppers drop
+crumbs, drinks spill at vending machines, rain brings mud and umbrella drips, and people who
+step in an uncleaned spill track sticky footprints across the hall. Spills are visible events:
+a passenger carrying a coffee fumbles, the arm jerks forward, the cup tumbles to the floor
+(it becomes litter for a hauler), droplets splash out and the puddle spreads over 1.5 s.
+**Passengers are NVIDIA's photoreal Isaac Sim 6.2 characters by default** (`--people nvidia`): each is a
+behavior agent animated by motion matching over NVIDIA's Human Motion Library on a baked navmesh.
+The swarm sim decides where people go; the agent decides how they walk, and its real position is fed
+back so robots yield to the people you see. Pool size: light 14, balanced 28, ultra 56 characters.
+The assets download from NVIDIA's asset server on first run; if that fails the run falls back to
+the offline procedural people (`--people procedural`): articulated figures (hips, knees, ankles, shoulders, elbows, hands, head) with a
+procedural walking gait, varied outfits (suits, coats, skirts, school uniforms, hoodies), hair
+styles, bags and backpacks, coffee cups, phones they look down at, and umbrellas in the rain.
+Dirt has three texture variants per kind (coffee rings with satellite droplets, juice, mud with
+shoe treads, sole-shaped footprints aligned with the walking direction, fibrous dust, wall-edge
+dust strips, rice and crumbs with 3D bits) plus 3D litter (PET bottles, crushed cans, coffee
+cups, onigiri wrappers, receipts). A dropped bento is a
+two-stage job (vacuum, then mop). Detection is not free: scouts, every robot's camera,
+four ceiling CCTV cameras and smart bins report messes, with noise and occasional
+false alarms that the first robot to arrive cancels.
+
+**Task auctions.** Each second, every healthy robot with the right capability bids its
+estimated finish time: backlog + travel time (shared Dijkstra field) + work time ÷ efficiency,
+plus battery and tank penalties. Awards go greedily by lowest cost ÷ priority (spills near
+crowds rank highest). Unstarted tasks are re-auctioned every 8 s with a 15% incumbent
+discount.
+
+**Failures.** Drive motor (needs a tow), brush jam, camera fault, battery cell. Tasks are
+re-auctioned instantly; teammates with partial capability cover; a hauler tows immobile
+robots to the maintenance bay; idle cleaners are drafted into patrol if scouts go down;
+hazards with no capable robot left are escalated to station staff.
+
+### Quality presets (tested with Isaac Sim 6.2.0 on an RTX 4060 Laptop, 8 GB)
+
+| Preset | Renderer | Resolution / DLSS | Fleet | People | Textures | CCTV wall |
+|---|---|---|---|---|---|---|
+| `light` | RT2 (`RaytracedLighting`), no reflections/GI/AO, 30 fps cap | 1280×720, Performance | 10 | 40 | 1K | — |
+| `balanced` | RT2 + reflections, GI, AO | 1600×900, Balanced | 14 | 90 | 2K | 2 feeds |
+| `ultra` | `RealTimePathTracing` | 1920×1080, Quality | 18 | 160 | 4K | 4 feeds |
+
+`ultra` also renders on 8 GB for stills, but expect a low frame rate there; it is meant for 16 GB+ GPUs.
+
+```bash
+OMNI_KIT_ACCEPT_EULA=YES .venv/bin/python scripts/run_station_swarm.py --preset light
+OMNI_KIT_ACCEPT_EULA=YES .venv/bin/python scripts/run_station_swarm.py --preset balanced --rain --fail MOP-01@60:drive_motor
+```
+
+The **STATION SWARM OPS** panel shows the fleet, live auction bids and events, and has
+buttons to spill coffee, trigger a train, toggle rain, break any robot, change speed (0.5–8×)
+and switch cameras (overview cutaway, concourse, gates, robot follow-cam, CCTV). Yellow lines
+link each robot to the task it won; floating markers show detected messes (red = waiting for a
+bid, cyan = assigned, green = being cleaned). If the image is too dark or bright, pass
+`--exposure 0.7` or `--exposure 1.4`.
+
+Other tools:
+
+```bash
+# Dirt-driven vs fixed routes, same crowds/weather/failures, no GPU needed
+.venv/bin/python scripts/swarm_benchmark.py --minutes 20 --seeds 3 --rain
+# Stills (and optional MP4) for pitch decks -> results/stills/<preset>/
+OMNI_KIT_ACCEPT_EULA=YES .venv/bin/python scripts/render_station_stills.py --preset ultra --video 30 --camera Follow
+# A passenger spills a coffee; watch detection, auction and mop-up (with event overlay)
+OMNI_KIT_ACCEPT_EULA=YES .venv/bin/python scripts/render_station_stills.py --preset balanced --spill-demo 25 --people-shot
+# Logic tests (no GPU)
+.venv/bin/python -m pytest tests -q
+```
+
+Code: `station_swarm/` (`sim.py` swarm logic, `navgrid.py` routing, `layout.py` station,
+`config.py` roles and presets, `isaac_scene.py` / `isaac_view.py` USD scene and live sync,
+`textures.py` procedural textures and Japanese signage).
+
+**Limits.** Robot motion is kinematic (unicycle model with acceleration and turn limits,
+exact-geometry collision checks), not PhysX wheel dynamics. Detection is a probabilistic
+sensor model on ground truth, not a trained vision network. People are procedural articulated
+figures with a scripted gait, not motion-captured characters. The benchmark numbers come from this model's
+assumed mess rates and robot speeds; treat them as directional until calibrated with real
+station data.
+
+---
+
+## Earlier demos
 
 A lightweight Isaac Sim 6.2 project with two scripted demonstrations: a four-robot warehouse coverage run and a multi-robot mall spill response scene. The mall run below is the newer visual demo.
 
