@@ -1,0 +1,160 @@
+"""Headless stills / video of the station swarm (for pitch decks and checks).
+
+Runs the swarm for --warmup simulated seconds so the floor has messes and the
+robots are busy, then renders each camera. With --video N it also records N
+seconds from one camera and encodes an MP4 with ffmpeg.
+
+    OMNI_KIT_ACCEPT_EULA=YES .venv/bin/python scripts/render_station_stills.py --preset light
+    OMNI_KIT_ACCEPT_EULA=YES .venv/bin/python scripts/render_station_stills.py --preset ultra --video 30 --camera Concourse
+
+Output: results/stills/<preset>/*.png (and station_<camera>.mp4)
+"""
+import argparse
+import asyncio
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from station_swarm.config import PRESETS, sim_config_from_preset  # noqa: E402
+
+ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+ap.add_argument("--preset", default="light", choices=tuple(PRESETS))
+ap.add_argument("--warmup", type=float, default=150.0, help="simulated seconds before capturing")
+ap.add_argument("--cameras", default="Overview,Concourse,Gates,Follow,CCTV_01")
+ap.add_argument("--settle", type=int, default=40, help="render frames before each still is saved")
+ap.add_argument("--exposure", type=float, default=1.0)
+ap.add_argument("--rain", action="store_true")
+ap.add_argument("--video", type=float, default=0.0, help="seconds of video to record (0 = stills only)")
+ap.add_argument("--camera", default="Overview", help="camera for --video")
+ap.add_argument("--fps", type=int, default=15)
+ap.add_argument("--seed", type=int, default=7)
+args = ap.parse_args()
+preset = dict(PRESETS[args.preset])
+W, H = preset["width"], preset["height"]
+
+from isaacsim import SimulationApp  # noqa: E402
+
+app = SimulationApp({"headless": True, "renderer": preset["render_mode"], "width": W, "height": H,
+                     "anti_aliasing": 3, "disable_viewport_updates": True})
+
+import carb  # noqa: E402
+import numpy as np  # noqa: E402
+import omni.replicator.core as rep  # noqa: E402
+import omni.usd  # noqa: E402
+from PIL import Image  # noqa: E402
+from pxr import UsdGeom  # noqa: E402
+
+from station_swarm import isaac_scene, textures  # noqa: E402
+from station_swarm.isaac_scene import look_at_matrix  # noqa: E402
+from station_swarm.isaac_view import SwarmView  # noqa: E402
+from station_swarm.sim import StationSwarmSim  # noqa: E402
+
+s = carb.settings.get_settings()
+s.set("/rtx/post/dlss/execMode", preset["dlss_mode"])
+s.set("/rtx/reflections/enabled", preset["reflections"])
+s.set("/rtx/translucency/enabled", preset["translucency"])
+s.set("/rtx/indirectDiffuse/enabled", preset["indirect_diffuse"])
+s.set("/rtx/ambientOcclusion/enabled", preset["ambient_occlusion"])
+s.set("/rtx/post/tonemap/op", 4)
+s.set("/rtx/post/tonemap/filmIso", preset["film_iso"])
+s.set("/rtx/post/tonemap/whitepoint", 6500.0)
+
+tex = textures.generate_all(ROOT / "assets" / "station_textures" / str(preset["texture_res"]), preset["texture_res"])
+ctx = omni.usd.get_context()
+ctx.new_stage()
+for _ in range(3):
+    app.update()
+stage = ctx.get_stage()
+isaac_scene.build_station(stage, preset, tex, exposure=args.exposure)
+sim = StationSwarmSim(sim_config_from_preset(args.preset, seed=args.seed, rain=args.rain,
+                                             scripted_failures=[(args.warmup * 0.6, "MOP-01", "drive_motor")]))
+view = SwarmView(stage, sim, preset, tex)
+print(f"[render] warming up {args.warmup:.0f}s of swarm activity", flush=True)
+while sim.t < args.warmup:
+    sim.step()
+view.sync(0.0)
+for _ in range(10):
+    app.update()
+
+OUT = ROOT / "results" / "stills" / args.preset
+OUT.mkdir(parents=True, exist_ok=True)
+
+
+def follow_target():
+    busy = [r for r in sim.robots if r.cleaning] or [r for r in sim.robots if r.status == "travel"] or sim.robots
+    return busy[0]
+
+
+def place_follow():
+    import math
+    r = follow_target()
+    eye = (r.x - math.cos(r.yaw) * 2.6, r.y - math.sin(r.yaw) * 2.6, 1.6)
+    tgt = (r.x + math.cos(r.yaw) * 1.5, r.y + math.sin(r.yaw) * 1.5, 0.3)
+    UsdGeom.Xformable(stage.GetPrimAtPath("/World/Cameras/Follow")).GetOrderedXformOps()[0].Set(look_at_matrix(eye, tgt))
+
+
+def to_rgb(data):
+    if isinstance(data, dict):
+        data = data.get("data", data.get("rgb"))
+    arr = np.asarray(data)
+    return arr[:, :, :3] if arr.ndim == 3 and arr.shape[-1] == 4 else arr
+
+
+async def capture():
+    rep.orchestrator.set_capture_on_play(False)
+    for cam in [c.strip() for c in args.cameras.split(",") if c.strip()]:
+        view.set_ceiling(cam != "Overview")
+        if cam == "Follow":
+            place_follow()
+        rp = rep.create.render_product(f"/World/Cameras/{cam}", (W, H))
+        ann = rep.annotators.get("rgb")
+        ann.attach(rp)
+        for _ in range(args.settle):
+            await rep.orchestrator.step_async()
+        arr = to_rgb(ann.get_data())
+        Image.fromarray(arr.astype(np.uint8)).save(OUT / f"{cam}.png")
+        print(f"[render] {cam}: mean brightness {arr.mean():.0f} (good range 60-170)", flush=True)
+        ann.detach()
+        rp.destroy()
+    if args.video > 0:
+        frames = OUT / f"frames_{args.camera}"
+        shutil.rmtree(frames, ignore_errors=True)
+        frames.mkdir()
+        view.set_ceiling(args.camera != "Overview")
+        rp = rep.create.render_product(f"/World/Cameras/{args.camera}", (W, H))
+        ann = rep.annotators.get("rgb")
+        ann.attach(rp)
+        for _ in range(args.settle):
+            await rep.orchestrator.step_async()
+        n = int(args.video * args.fps)
+        for f in range(n):
+            target = sim.t + 1.0 / args.fps
+            while sim.t < target:
+                sim.step()
+            view.sync(sim.t)
+            if args.camera == "Follow":
+                place_follow()
+            await rep.orchestrator.step_async()
+            Image.fromarray(to_rgb(ann.get_data()).astype(np.uint8)).save(frames / f"{f:05d}.jpg", quality=92)
+            if f % (args.fps * 5) == 0:
+                print(f"[render] video frame {f}/{n}", flush=True)
+        ann.detach()
+        rp.destroy()
+    await rep.orchestrator.wait_until_complete_async()
+
+
+future = asyncio.ensure_future(capture())
+while not future.done():
+    app.update()
+future.result()
+if args.video > 0 and shutil.which("ffmpeg"):
+    mp4 = OUT / f"station_{args.camera}.mp4"
+    subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-framerate", str(args.fps),
+                    "-i", str(OUT / f"frames_{args.camera}" / "%05d.jpg"), "-c:v", "libx264", "-crf", "20",
+                    "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(mp4)], check=True)
+    print(f"[render] video: {mp4}")
+print(f"[render] stills in {OUT}")
+app.close()
