@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from . import layout as L
-from .config import FAILURES, MESS_TYPES, ROLES, SimConfig
+from .config import FAILURES, MESS_TYPES, ROBOT_MODELS, ROLE_MODELS, ROLES, SimConfig
 from .navgrid import NavGrid
 
 PED_RADIUS = 0.25
@@ -127,10 +127,14 @@ class Robot:
     route: list = field(default_factory=list)  # fixed-route baseline waypoints
     route_i: int = 0
     cleaning: bool = False
+    model: str = ""                              # SoftBank model key ("" = concept robot)
+    clean_path: list = field(default_factory=list)  # coverage lanes over the mess being cleaned
+    clean_pass: int = 0
+    clean_stall: float = 0.0
 
     @property
     def spec(self):
-        return ROLES[self.role]
+        return ROBOT_MODELS[self.model] if self.model else ROLES[self.role]
 
     @property
     def healthy(self):
@@ -232,7 +236,9 @@ class StationSwarmSim:
         rid = 0
         for role in ("scout", "vacuum", "mopper", "edge", "hauler"):
             for k in range(self.cfg.fleet.get(role, 0)):
-                g = self.grid(ROLES[role].radius)
+                models = ROLE_MODELS.get(role, [""]) if self.cfg.softbank else [""]
+                model = models[k % len(models)]
+                g = self.grid((ROBOT_MODELS[model] if model else ROLES[role]).radius)
                 # spread the fleet out along the concourse at start
                 for _ in range(200):
                     x = self.rng.uniform(-30, 30)
@@ -240,7 +246,7 @@ class StationSwarmSim:
                     if g.is_free(x, y) and all(math.dist((x, y), (o.x, o.y)) > 1.5 for o in self.robots):
                         break
                 r = Robot(rid, f"{prefix[role]}-{k + 1:02d}", role, x, y, yaw=self.rng.uniform(-math.pi, math.pi),
-                          battery=self.rng.uniform(70, 100))
+                          battery=self.rng.uniform(70, 100), model=model)
                 self.robots.append(r)
                 rid += 1
 
@@ -250,10 +256,10 @@ class StationSwarmSim:
             team = [r for r in self.robots if r.role == role]
             if not team:
                 continue
-            g = self.grid(ROLES[role].radius)
             width = (L.XMAX - L.XMIN) / len(team)
             lane = 2.0 if role != "edge" else 4.0
             for k, r in enumerate(team):
+                g = self.grid(r.spec.radius)
                 x0 = L.XMIN + k * width + 0.8
                 x1 = L.XMIN + (k + 1) * width - 0.8
                 pts = []
@@ -792,6 +798,7 @@ class StationSwarmSim:
 
     def _unassign(self, r: Robot, mid):
         if r.task == mid:
+            r.clean_path = []
             r.task = r.queue.pop(0) if r.queue else None
             r.path = []
             r.cleaning = False
@@ -799,6 +806,7 @@ class StationSwarmSim:
             r.queue.remove(mid)
 
     def _release_tasks(self, r: Robot):
+        r.clean_path = []
         released = []
         for mid in ([r.task] if r.task is not None else []) + r.queue:
             m = self.messes.get(mid)
@@ -936,6 +944,41 @@ class StationSwarmSim:
             r.battery = max(0.0, r.battery - drain)
             return
 
+        if r.task is not None and not sp and r.clean_path:
+            # ---- cleaning: drive overlapping lanes across the mess (no spinning on the spot)
+            m = self.messes[r.task]
+            while r.clean_path and not (len(r.clean_path) == 1 and r.clean_path[0] == (r.x, r.y)):
+                tx, ty = r.clean_path[0]
+                d = math.dist((r.x, r.y), (tx, ty))
+                behind = abs((math.atan2(ty - r.y, tx - r.x) - r.yaw + math.pi) % (2 * math.pi) - math.pi) > 1.75
+                if d < 0.3 or (d < 0.6 and behind):  # reached, or already past it: don't orbit
+                    r.clean_path.pop(0)
+                else:
+                    break
+            if not r.clean_path:
+                r.clean_pass += 1
+                r.clean_path = [pt for pt in self._coverage(r, m) if math.dist((r.x, r.y), pt) > 0.35]
+                if not r.clean_path:
+                    r.clean_path = [(r.x, r.y)]   # no room for lanes (tight spot): spot-clean in place
+            spot = len(r.clean_path) == 1 and math.dist((r.x, r.y), r.clean_path[0]) < 0.05
+            if spot:
+                r.v = 0.0
+            elif r.clean_path and r.mobile():
+                before = math.dist((r.x, r.y), r.clean_path[0])
+                moved = self._drive(r, r.clean_path[0], spec.clean_speed, dt)
+                drain += spec.drain_move * moved
+                # skip lane points we cannot reach (fixtures, people standing there)
+                progress = before - math.dist((r.x, r.y), r.clean_path[0]) if r.clean_path else 1.0
+                r.clean_stall = 0.0 if progress > 0.004 else r.clean_stall + dt
+                if r.clean_stall > 1.5 and r.clean_path:
+                    r.clean_path.pop(0)
+                    r.clean_stall = 0.0
+            if r.task == m.id:
+                self._work_on(r, m, dt)
+            drain += spec.drain_work * dt
+            r.battery = max(0.0, r.battery - drain)
+            return
+
         arrive_tol = 0.25
         if r.task is not None and not sp:
             m = self.messes[r.task]
@@ -978,7 +1021,10 @@ class StationSwarmSim:
             elif sp and sp["kind"] in ("patrol", "park"):
                 r.special = None
             elif r.task is not None:
-                self._work_on(r, self.messes[r.task], dt)
+                m = self.messes[r.task]
+                r.clean_pass = 0
+                r.clean_path = self._coverage(r, m)
+                self._work_on(r, m, dt)
                 drain += spec.drain_work * dt
             r.battery = max(0.0, r.battery - drain)
             return
@@ -999,6 +1045,44 @@ class StationSwarmSim:
             t.y = r.y - math.sin(r.yaw) * back
             t.yaw = r.yaw
 
+    def _coverage(self, r: Robot, m: Mess):
+        """Boustrophedon lanes over the mess at ~85% of the robot's swath, starting at the
+        end nearest the robot. Alternate passes cross-hatch at 90 degrees (wall-edge dust and
+        litter keep a single direction)."""
+        w = max(0.2, r.spec.clean_width)
+        half = m.radius + 0.1
+        ang = m.heading
+        if r.clean_pass % 2 == 1 and m.kind not in ("edge_dust", "litter"):
+            ang += math.pi / 2
+        ux, uy = math.cos(ang), math.sin(ang)
+        vx, vy = -uy, ux
+        step = w * 0.85
+        if m.kind == "litter" or 2 * half <= w * 1.4:
+            offsets = [0.0]
+        else:
+            n = int(math.ceil((2 * half - w) / step)) + 1
+            offsets = [-half + w / 2 + i * (2 * half - w) / max(1, n - 1) for i in range(n)]
+        reach = half + 0.25
+        lanes = []
+        for i, o in enumerate(offsets):
+            a = (m.x + vx * o - ux * reach, m.y + vy * o - uy * reach)
+            b = (m.x + vx * o + ux * reach, m.y + vy * o + uy * reach)
+            lanes.append((a, b) if i % 2 == 0 else (b, a))
+        pts = [p for lane in lanes for p in lane]
+        if math.dist((r.x, r.y), pts[-1]) < math.dist((r.x, r.y), pts[0]):
+            pts.reverse()
+        g = self.grid(r.spec.radius)
+        out = []
+        for x, y in pts:
+            if not g.is_free(x, y):
+                i, j = g.free_cell(x, y)
+                fx, fy = g.to_world(i, j)
+                if math.dist((x, y), (fx, fy)) > 0.6:
+                    continue
+                x, y = fx, fy
+            out.append((x, y))
+        return out or [(m.x, m.y)]
+
     def _moving_status(self, r):
         sp = r.special
         if sp:
@@ -1014,26 +1098,26 @@ class StationSwarmSim:
         for m in self.messes.values():
             if m.open and not m.phantom and m.appear_t <= self.t and r.eff(m.capability) >= (0.5 if auction else 0.01) and \
                     math.hypot(m.x - r.x, m.y - r.y) < r.spec.radius + m.radius * 0.7:
-                if auction:
-                    if m.assigned is not None and m.assigned != r.id:
-                        owner = self.robots[m.assigned]
-                        if m.stage_started:
-                            continue
-                        self._unassign(owner, m.id)  # we're already standing on it
-                    if m.assigned != r.id:
-                        m.assigned = r.id
-                        if r.task is not None:
-                            r.queue.insert(0, r.task)
-                        r.task = m.id
-                        r.path = []
-                        if r.special and r.special["kind"] in ("patrol", "park"):
-                            r.special = None
+                if r.task == m.id:
+                    return False          # already on it: the lane pattern handles the rest
+                if m.assigned is not None and m.assigned != r.id:
+                    if m.stage_started or not auction:
+                        continue
+                    self._unassign(self.robots[m.assigned], m.id)  # we're already standing on it
+                # claim it and clean it with the normal lane pattern (no stopping to spin in place)
+                m.assigned = r.id
+                if r.task is not None:
+                    r.queue.insert(0, r.task)
+                r.task = m.id
+                r.path = []
+                if r.special and r.special["kind"] in ("patrol", "park", "route"):
+                    r.special = None
+                r.clean_pass = 0
+                r.clean_path = self._coverage(r, m)
                 if m.detected_t is None:
                     m.detected_t = self.t
                     self.metrics.detect_latency.append(self.t - m.created)
-                r.v = 0.0
-                self._work_on(r, m, dt)
-                return True
+                return False
         return False
 
     def _work_on(self, r: Robot, m: Mess, dt):
@@ -1067,8 +1151,6 @@ class StationSwarmSim:
         m.amount -= e * dt
         r.work_done += e * dt
         r.payload += e * dt
-        # slowly scrub in a small circle for a natural look
-        r.yaw += dt * 0.9
         if m.amount <= 0:
             if m.stage + 1 < len(m.stages):
                 m.stage += 1

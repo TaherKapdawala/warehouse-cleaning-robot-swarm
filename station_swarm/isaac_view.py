@@ -53,6 +53,8 @@ class SwarmView:
             self._mess_mats[(kind, v)] = material(stage, f"Mess_{kind}_{v}", tex=path, rough=0.03 if wet else 0.9,
                                                   opacity_from_tex=True, clearcoat=1.0 if wet else 0.0)
         self.humans = HumanFactory(stage, self.detail)
+        from .robots3d import SoftBankModels
+        self.softbank = SoftBankModels(stage)
         self.litter = dirt.LitterFactory(stage)
         self.fx = {}
         self._fx_seen = {}
@@ -107,7 +109,10 @@ class SwarmView:
         body = self._role_mats[r.role]
         m = self._m
         spin = []
-        if r.role == "scout":
+        if r.model:
+            parts = self.softbank.build(root, r.model)
+            spin, lamp_z = parts["spin"], parts["lamp_z"]
+        elif r.role == "scout":
             cyl(st, root + "/Base", (0, 0, 0.1), 0.22, 0.16, body)
             cyl(st, root + "/Bumper", (0, 0, 0.05), 0.225, 0.05, m["rubber"])
             cyl(st, root + "/Mast", (0, 0, 0.55), 0.025, 0.8, m["black"])
@@ -126,7 +131,7 @@ class SwarmView:
                 op = b.AddRotateZOp()
                 for k in range(3):
                     box(st, f"{root}/SideBrush_{side}/Arm_{k}", (0, 0, 0), (0.18, 0.012, 0.01), m["brush"], rot_z=k * 60)
-                spin.append((op, 720 * side))
+                spin.append((op, -120.0 * side))
             cyl(st, root + "/Lidar", (0.0, 0, 0.36), 0.06, 0.06, m["black"])
             lamp_z = 0.34
         elif r.role == "mopper":
@@ -139,7 +144,7 @@ class SwarmView:
             op = pad.AddRotateZOp()
             cyl(st, root + "/Pad/Disc", (0, 0, 0), 0.26, 0.04, m["brush"])
             box(st, root + "/Pad/Mark", (0.12, 0, 0.022), (0.2, 0.03, 0.005), m["white"])
-            spin.append((op, 540))
+            spin.append((op, 180.0))
             lamp_z = 0.5
         elif r.role == "edge":
             cyl(st, root + "/Body", (0, 0, 0.12), 0.24, 0.18, body)
@@ -151,7 +156,7 @@ class SwarmView:
             op = b.AddRotateZOp()
             for k in range(4):
                 box(st, f"{root}/Arm/Brush/Bristle_{k}", (0, 0, 0), (0.22, 0.012, 0.01), m["brush"], rot_z=k * 45)
-            spin.append((op, 900))
+            spin.append((op, 150.0))
             lamp_z = 0.23
         else:  # hauler
             box(st, root + "/Chassis", (0, 0, 0.22), (1.0, 0.72, 0.3), body)
@@ -165,7 +170,8 @@ class SwarmView:
         lamp = sphere(st, root + "/StatusLamp", (0.0, 0.0, lamp_z + 0.03), 0.045, self._status_mats["idle"])
         fail = sphere(st, root + "/FailBeacon", (0, 0, lamp_z + 0.16), 0.08, self._m["beacon_red"])
         fail.GetPrim().GetAttribute("visibility").Set("invisible")
-        return {"t": t_op, "rz": rz_op, "lamp": lamp, "status": "idle", "spin": spin, "fail": fail, "failed": False, "ang": 0.0}
+        return {"t": t_op, "rz": rz_op, "lamp": lamp, "status": "idle", "spin": spin, "fail": fail, "failed": False,
+                "angles": [0.0] * len(spin), "t_last": self.sim.t}
 
     # ------------------------------------------------------------- people
     def _make_person(self, p):
@@ -269,10 +275,13 @@ class SwarmView:
             if failed != v["failed"]:
                 v["fail"].GetPrim().GetAttribute("visibility").Set("inherited" if failed else "invisible")
                 v["failed"] = failed
-            if r.cleaning:
-                v["ang"] += 6.0
-                for op, rate in v["spin"]:
-                    op.Set((v["ang"] * rate / 100.0) % 360)
+            # brushes turn at their real speed (rpm) against simulation time, only while cleaning
+            dt_sim = max(0.0, sim.t - v["t_last"])
+            v["t_last"] = sim.t
+            if r.cleaning and dt_sim > 0:
+                for k, (op, rpm) in enumerate(v["spin"]):
+                    v["angles"][k] = (v["angles"][k] + rpm * 6.0 * dt_sim) % 360.0
+                    op.Set(v["angles"][k])
             if self.show_lines and r.task is not None and r.task in sim.messes:
                 m = sim.messes[r.task]
                 line_pts += [Gf.Vec3f(r.x, r.y, 0.06), Gf.Vec3f(m.est_x, m.est_y, 0.06)]
